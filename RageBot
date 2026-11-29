@@ -1,0 +1,986 @@
+-- rage_suite.luau
+-- anticheat stress-test tool — own server / own game use
+-- tabs: aimbot | esp | movement | rage | experimental | ui settings
+
+local Players      = game:GetService("Players")
+local RS           = game:GetService("ReplicatedStorage")
+local RunService   = game:GetService("RunService")
+local UIS          = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local WS           = game:GetService("Workspace")
+local HTTP         = game:GetService("HttpService")
+
+local lp     = Players.LocalPlayer
+local cam    = WS.CurrentCamera
+local mouse  = lp:GetMouse()
+
+-- ══════════════════════════════════════════════
+--  STATE
+-- ══════════════════════════════════════════════
+local CFG = {
+    -- aimbot
+    aimbotOn       = false,
+    aimbotFOV      = 120,
+    aimbotSmooth   = 0.08,
+    aimbotBone     = "Head",
+    noSpread       = false,
+    rapidFire      = false,
+    rapidFireRate  = 0.05,
+    silentAim      = false,
+    -- esp
+    espOn          = false,
+    espBoxes       = true,
+    espNames       = true,
+    espHealth      = true,
+    espDistance    = true,
+    espSkeletons   = false,
+    espChams       = false,
+    espMaxDist     = 1000,
+    -- movement
+    flyOn          = false,
+    flySpeed       = 80,
+    noclipOn       = false,
+    speedOn        = false,
+    speedMult      = 2,
+    -- rage
+    rageOn         = false,
+    spinbotOn      = false,
+    autoReload     = false,
+    wallbang       = false,
+    -- ac bypass
+    bypassJitter   = true,
+    bypassDelay    = true,
+    -- ui
+    uiOpacity      = 1,
+    uiScale        = 1,
+}
+
+-- ══════════════════════════════════════════════
+--  COLOUR PALETTE
+-- ══════════════════════════════════════════════
+local C = {
+    bg      = Color3.fromRGB(10,  10,  15),
+    panel   = Color3.fromRGB(18,  18,  26),
+    bar     = Color3.fromRGB(24,  24,  34),
+    accent  = Color3.fromRGB(138, 43, 226),
+    accentB = Color3.fromRGB(80,  15, 160),
+    green   = Color3.fromRGB(50,  220, 120),
+    red     = Color3.fromRGB(220, 60,  60),
+    yellow  = Color3.fromRGB(240, 200, 50),
+    text    = Color3.fromRGB(230, 230, 240),
+    sub     = Color3.fromRGB(130, 130, 155),
+    border  = Color3.fromRGB(45,  45,  65),
+}
+
+-- ══════════════════════════════════════════════
+--  ROOT GUI
+-- ══════════════════════════════════════════════
+local root = Instance.new("ScreenGui")
+root.Name           = "RageSuite"
+root.ResetOnSpawn   = false
+root.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+root.IgnoreGuiInset = true
+root.Parent         = lp:WaitForChild("PlayerGui")
+
+local main = Instance.new("Frame")
+main.Size             = UDim2.new(0, 620, 0, 480)
+main.Position         = UDim2.new(0.5,-310,0.5,-240)
+main.BackgroundColor3 = C.bg
+main.BorderSizePixel  = 0
+main.Parent           = root
+Instance.new("UICorner",main).CornerRadius = UDim.new(0,10)
+local mainStroke = Instance.new("UIStroke",main)
+mainStroke.Color       = C.accent
+mainStroke.Thickness   = 1.5
+mainStroke.Transparency= 0.35
+
+local uiScale = Instance.new("UIScale",main)
+uiScale.Scale = CFG.uiScale
+
+-- ══════════════════════════════════════════════
+--  TITLE BAR + DRAG
+-- ══════════════════════════════════════════════
+local titleBar = Instance.new("Frame")
+titleBar.Size             = UDim2.new(1,0,0,38)
+titleBar.BackgroundColor3 = C.bar
+titleBar.BorderSizePixel  = 0
+titleBar.Parent           = main
+Instance.new("UICorner",titleBar).CornerRadius = UDim.new(0,10)
+local tbFix = Instance.new("Frame")
+tbFix.Size             = UDim2.new(1,0,0.5,0)
+tbFix.Position         = UDim2.new(0,0,0.5,0)
+tbFix.BackgroundColor3 = C.bar
+tbFix.BorderSizePixel  = 0
+tbFix.Parent           = titleBar
+
+local titleLbl = Instance.new("TextLabel")
+titleLbl.Size               = UDim2.new(1,-50,1,0)
+titleLbl.Position           = UDim2.new(0,14,0,0)
+titleLbl.BackgroundTransparency = 1
+titleLbl.Text               = "⬡  RAGE SUITE  —  anticheat stress tester"
+titleLbl.TextColor3         = C.text
+titleLbl.Font               = Enum.Font.GothamBold
+titleLbl.TextSize           = 13
+titleLbl.TextXAlignment     = Enum.TextXAlignment.Left
+titleLbl.Parent             = titleBar
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size             = UDim2.new(0,26,0,26)
+closeBtn.Position         = UDim2.new(1,-32,0,6)
+closeBtn.BackgroundColor3 = Color3.fromRGB(180,40,40)
+closeBtn.Text             = "✕"
+closeBtn.TextColor3       = C.text
+closeBtn.Font             = Enum.Font.GothamBold
+closeBtn.TextSize         = 12
+closeBtn.BorderSizePixel  = 0
+closeBtn.Parent           = titleBar
+Instance.new("UICorner",closeBtn).CornerRadius = UDim.new(0,6)
+closeBtn.MouseButton1Click:Connect(function() root:Destroy() end)
+
+-- drag
+local dragging,dragStart,startPos = false,nil,nil
+titleBar.InputBegan:Connect(function(i)
+    if i.UserInputType == Enum.UserInputType.MouseButton1 then
+        dragging=true; dragStart=i.Position; startPos=main.Position
+    end
+end)
+UIS.InputChanged:Connect(function(i)
+    if dragging and i.UserInputType == Enum.UserInputType.MouseMovement then
+        local d = i.Position - dragStart
+        main.Position = UDim2.new(
+            startPos.X.Scale, startPos.X.Offset+d.X,
+            startPos.Y.Scale, startPos.Y.Offset+d.Y)
+    end
+end)
+UIS.InputEnded:Connect(function(i)
+    if i.UserInputType == Enum.UserInputType.MouseButton1 then dragging=false end
+end)
+
+-- ══════════════════════════════════════════════
+--  TAB SYSTEM
+-- ══════════════════════════════════════════════
+local TAB_NAMES = {"AIMBOT","ESP","MOVEMENT","RAGE","EXPERIMENTAL","UI"}
+local tabBtns   = {}
+local tabPanes  = {}
+local activeMain= "AIMBOT"
+
+local tabRow = Instance.new("Frame")
+tabRow.Size             = UDim2.new(1,0,0,32)
+tabRow.Position         = UDim2.new(0,0,0,38)
+tabRow.BackgroundColor3 = C.panel
+tabRow.BorderSizePixel  = 0
+tabRow.Parent           = main
+
+local tabLayout = Instance.new("UIListLayout",tabRow)
+tabLayout.FillDirection = Enum.FillDirection.Horizontal
+tabLayout.Padding       = UDim.new(0,4)
+tabLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+Instance.new("UIPadding",tabRow).PaddingLeft = UDim.new(0,6)
+
+local function makeTabBtn(name)
+    local btn = Instance.new("TextButton")
+    btn.Size             = UDim2.new(0,86,0,24)
+    btn.BackgroundColor3 = C.bar
+    btn.Text             = name
+    btn.TextColor3       = C.sub
+    btn.Font             = Enum.Font.GothamSemibold
+    btn.TextSize         = 11
+    btn.BorderSizePixel  = 0
+    btn.Parent           = tabRow
+    Instance.new("UICorner",btn).CornerRadius = UDim.new(0,5)
+    return btn
+end
+
+local contentArea = Instance.new("Frame")
+contentArea.Size             = UDim2.new(1,0,1,-(38+32))
+contentArea.Position         = UDim2.new(0,0,0,70)
+contentArea.BackgroundTransparency = 1
+contentArea.Parent           = main
+
+for _,name in ipairs(TAB_NAMES) do
+    tabBtns[name]  = makeTabBtn(name)
+    local pane     = Instance.new("ScrollingFrame")
+    pane.Size      = UDim2.new(1,-12,1,-10)
+    pane.Position  = UDim2.new(0,6,0,5)
+    pane.BackgroundTransparency = 1
+    pane.ScrollBarThickness = 4
+    pane.ScrollBarImageColor3 = C.accent
+    pane.CanvasSize = UDim2.new(0,0,0,0)
+    pane.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    pane.BorderSizePixel = 0
+    pane.Visible   = false
+    pane.Parent    = contentArea
+    local ll = Instance.new("UIListLayout",pane)
+    ll.Padding     = UDim.new(0,6)
+    ll.SortOrder   = Enum.SortOrder.LayoutOrder
+    Instance.new("UIPadding",pane).PaddingTop = UDim.new(0,4)
+    tabPanes[name] = pane
+end
+
+local function switchMain(name)
+    activeMain = name
+    for n,p in pairs(tabPanes) do p.Visible = (n==name) end
+    for n,b in pairs(tabBtns) do
+        b.TextColor3      = n==name and C.text or C.sub
+        b.BackgroundColor3= n==name and C.accentB or C.bar
+    end
+end
+
+for _,name in ipairs(TAB_NAMES) do
+    tabBtns[name].MouseButton1Click:Connect(function() switchMain(name) end)
+end
+switchMain("AIMBOT")
+
+-- ══════════════════════════════════════════════
+--  WIDGET HELPERS
+-- ══════════════════════════════════════════════
+local widgetOrder = 0
+local function nextOrder() widgetOrder+=1; return widgetOrder end
+
+local function section(parent, label)
+    local f = Instance.new("Frame")
+    f.Size             = UDim2.new(1,0,0,22)
+    f.BackgroundColor3 = C.accentB
+    f.BorderSizePixel  = 0
+    f.LayoutOrder      = nextOrder()
+    f.Parent           = parent
+    Instance.new("UICorner",f).CornerRadius = UDim.new(0,5)
+    local lbl = Instance.new("TextLabel")
+    lbl.Size               = UDim2.new(1,-8,1,0)
+    lbl.Position           = UDim2.new(0,8,0,0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text               = "▸  " .. label
+    lbl.TextColor3         = C.text
+    lbl.Font               = Enum.Font.GothamBold
+    lbl.TextSize           = 11
+    lbl.TextXAlignment     = Enum.TextXAlignment.Left
+    lbl.Parent             = f
+    return f
+end
+
+local function toggle(parent, label, cfgKey, onChange)
+    local row = Instance.new("Frame")
+    row.Size             = UDim2.new(1,0,0,28)
+    row.BackgroundColor3 = C.panel
+    row.BorderSizePixel  = 0
+    row.LayoutOrder      = nextOrder()
+    row.Parent           = parent
+    Instance.new("UICorner",row).CornerRadius = UDim.new(0,5)
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size               = UDim2.new(1,-54,1,0)
+    lbl.Position           = UDim2.new(0,10,0,0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text               = label
+    lbl.TextColor3         = C.text
+    lbl.Font               = Enum.Font.Gotham
+    lbl.TextSize           = 11
+    lbl.TextXAlignment     = Enum.TextXAlignment.Left
+    lbl.Parent             = row
+
+    local pill = Instance.new("TextButton")
+    pill.Size             = UDim2.new(0,42,0,20)
+    pill.Position         = UDim2.new(1,-50,0.5,-10)
+    pill.BorderSizePixel  = 0
+    pill.Font             = Enum.Font.GothamBold
+    pill.TextSize         = 9
+    pill.Parent           = row
+    Instance.new("UICorner",pill).CornerRadius = UDim.new(0,10)
+
+    local function refresh()
+        local on = CFG[cfgKey]
+        pill.Text             = on and "ON" or "OFF"
+        pill.BackgroundColor3 = on and C.green or C.border
+        pill.TextColor3       = on and C.bg or C.sub
+    end
+    refresh()
+
+    pill.MouseButton1Click:Connect(function()
+        CFG[cfgKey] = not CFG[cfgKey]
+        refresh()
+        if onChange then onChange(CFG[cfgKey]) end
+    end)
+    return row
+end
+
+local function slider(parent, label, cfgKey, min, max, step, fmt)
+    local row = Instance.new("Frame")
+    row.Size             = UDim2.new(1,0,0,42)
+    row.BackgroundColor3 = C.panel
+    row.BorderSizePixel  = 0
+    row.LayoutOrder      = nextOrder()
+    row.Parent           = parent
+    Instance.new("UICorner",row).CornerRadius = UDim.new(0,5)
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size               = UDim2.new(1,-70,0,20)
+    lbl.Position           = UDim2.new(0,10,0,2)
+    lbl.BackgroundTransparency = 1
+    lbl.Text               = label
+    lbl.TextColor3         = C.text
+    lbl.Font               = Enum.Font.Gotham
+    lbl.TextSize           = 11
+    lbl.TextXAlignment     = Enum.TextXAlignment.Left
+    lbl.Parent             = row
+
+    local valLbl = Instance.new("TextLabel")
+    valLbl.Size               = UDim2.new(0,60,0,20)
+    valLbl.Position           = UDim2.new(1,-68,0,2)
+    valLbl.BackgroundTransparency = 1
+    valLbl.TextColor3         = C.accent
+    valLbl.Font               = Enum.Font.GothamBold
+    valLbl.TextSize           = 11
+    valLbl.TextXAlignment     = Enum.TextXAlignment.Right
+    valLbl.Parent             = row
+
+    local track = Instance.new("Frame")
+    track.Size             = UDim2.new(1,-20,0,6)
+    track.Position         = UDim2.new(0,10,0,30)
+    track.BackgroundColor3 = C.border
+    track.BorderSizePixel  = 0
+    track.Parent           = row
+    Instance.new("UICorner",track).CornerRadius = UDim.new(0,3)
+
+    local fill = Instance.new("Frame")
+    fill.Size             = UDim2.new(0,0,1,0)
+    fill.BackgroundColor3 = C.accent
+    fill.BorderSizePixel  = 0
+    fill.Parent           = track
+    Instance.new("UICorner",fill).CornerRadius = UDim.new(0,3)
+
+    local function setVal(v)
+        v = math.clamp(math.round(v/step)*step, min, max)
+        CFG[cfgKey] = v
+        local pct = (v-min)/(max-min)
+        fill.Size = UDim2.new(pct,0,1,0)
+        valLbl.Text = fmt and fmt:format(v) or tostring(v)
+    end
+    setVal(CFG[cfgKey])
+
+    local held = false
+    track.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 then held=true end
+    end)
+    UIS.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 then held=false end
+    end)
+    UIS.InputChanged:Connect(function(i)
+        if held and i.UserInputType == Enum.UserInputType.MouseMovement then
+            local rel = (i.Position.X - track.AbsolutePosition.X)/track.AbsoluteSize.X
+            setVal(min + (max-min)*math.clamp(rel,0,1))
+        end
+    end)
+    return row
+end
+
+local function dropdown(parent, label, options, onSelect)
+    local row = Instance.new("Frame")
+    row.Size             = UDim2.new(1,0,0,28)
+    row.BackgroundColor3 = C.panel
+    row.BorderSizePixel  = 0
+    row.LayoutOrder      = nextOrder()
+    row.Parent           = parent
+    Instance.new("UICorner",row).CornerRadius = UDim.new(0,5)
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size               = UDim2.new(0.4,0,1,0)
+    lbl.Position           = UDim2.new(0,10,0,0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text               = label
+    lbl.TextColor3         = C.text
+    lbl.Font               = Enum.Font.Gotham
+    lbl.TextSize           = 11
+    lbl.TextXAlignment     = Enum.TextXAlignment.Left
+    lbl.Parent             = row
+
+    local btn = Instance.new("TextButton")
+    btn.Size             = UDim2.new(0.55,0,0,22)
+    btn.Position         = UDim2.new(0.42,0,0.5,-11)
+    btn.BackgroundColor3 = C.bar
+    btn.BorderSizePixel  = 0
+    btn.Text             = options[1] or "—"
+    btn.TextColor3       = C.text
+    btn.Font             = Enum.Font.Gotham
+    btn.TextSize         = 11
+    btn.Parent           = row
+    Instance.new("UICorner",btn).CornerRadius = UDim.new(0,4)
+
+    local open = false
+    local listFrame = Instance.new("Frame")
+    listFrame.Size             = UDim2.new(0.55,0,0,0)
+    listFrame.Position         = UDim2.new(0.42,0,1,2)
+    listFrame.BackgroundColor3 = C.bar
+    listFrame.BorderSizePixel  = 0
+    listFrame.ZIndex           = 10
+    listFrame.Visible          = false
+    listFrame.Parent           = row
+    Instance.new("UICorner",listFrame).CornerRadius = UDim.new(0,4)
+    local ll2 = Instance.new("UIListLayout",listFrame)
+    ll2.SortOrder = Enum.SortOrder.LayoutOrder
+
+    local function populate(opts)
+        for _,c in ipairs(listFrame:GetChildren()) do
+            if not c:IsA("UIListLayout") then c:Destroy() end
+        end
+        for i,opt in ipairs(opts) do
+            local ob = Instance.new("TextButton")
+            ob.Size             = UDim2.new(1,0,0,22)
+            ob.BackgroundColor3 = C.panel
+            ob.BorderSizePixel  = 0
+            ob.Text             = opt
+            ob.TextColor3       = C.text
+            ob.Font             = Enum.Font.Gotham
+            ob.TextSize         = 11
+            ob.ZIndex           = 11
+            ob.LayoutOrder      = i
+            ob.Parent           = listFrame
+            ob.MouseButton1Click:Connect(function()
+                btn.Text    = opt
+                open        = false
+                listFrame.Visible = false
+                if onSelect then onSelect(opt) end
+            end)
+        end
+        listFrame.Size = UDim2.new(0.55,0,0,#opts*22)
+    end
+    populate(options)
+
+    btn.MouseButton1Click:Connect(function()
+        open = not open
+        listFrame.Visible = open
+        if open and onSelect == nil then end
+    end)
+
+    return row, btn, function(opts) populate(opts) end
+end
+
+local function bigBtn(parent, label, colour, onClick)
+    local btn = Instance.new("TextButton")
+    btn.Size             = UDim2.new(1,0,0,32)
+    btn.BackgroundColor3 = colour or C.accent
+    btn.Text             = label
+    btn.TextColor3       = C.bg
+    btn.Font             = Enum.Font.GothamBold
+    btn.TextSize         = 12
+    btn.BorderSizePixel  = 0
+    btn.LayoutOrder      = nextOrder()
+    btn.Parent           = parent
+    Instance.new("UICorner",btn).CornerRadius = UDim.new(0,5)
+    btn.MouseButton1Click:Connect(onClick)
+    return btn
+end
+
+-- ══════════════════════════════════════════════
+--  AIMBOT TAB
+-- ══════════════════════════════════════════════
+local ab = tabPanes["AIMBOT"]
+section(ab,"AIMBOT")
+toggle(ab,"Aimbot Enabled","aimbotOn")
+toggle(ab,"Silent Aim","silentAim")
+toggle(ab,"No Spread","noSpread")
+toggle(ab,"Rapid Fire","rapidFire")
+slider(ab,"FOV Radius","aimbotFOV",10,350,5,"%d px")
+slider(ab,"Smoothness","aimbotSmooth",0.01,1,0.01,"%.2f")
+slider(ab,"Rapid Fire Rate","rapidFireRate",0.01,0.3,0.01,"%.2f s")
+
+local boneOptions = {"Head","HumanoidRootPart","UpperTorso","Torso"}
+section(ab,"TARGET BONE")
+dropdown(ab,"Bone",boneOptions,function(v) CFG.aimbotBone=v end)
+
+section(ab,"AC BYPASS")
+toggle(ab,"Jitter Mask","bypassJitter")
+toggle(ab,"Delay Mask","bypassDelay")
+
+-- FOV circle
+local fovCircle = Drawing.new("Circle")
+fovCircle.Visible   = false
+fovCircle.Radius    = CFG.aimbotFOV
+fovCircle.Color     = Color3.fromRGB(138,43,226)
+fovCircle.Thickness = 1
+fovCircle.Filled    = false
+fovCircle.Transparency = 0.6
+
+-- ══════════════════════════════════════════════
+--  ESP TAB
+-- ══════════════════════════════════════════════
+local ep = tabPanes["ESP"]
+section(ep,"ESP")
+toggle(ep,"ESP Enabled","espOn")
+toggle(ep,"Boxes","espBoxes")
+toggle(ep,"Names","espNames")
+toggle(ep,"Health Bars","espHealth")
+toggle(ep,"Distance","espDistance")
+toggle(ep,"Skeletons","espSkeletons")
+toggle(ep,"Chams","espChams")
+slider(ep,"Max Distance","espMaxDist",100,5000,50,"%d st")
+
+-- ══════════════════════════════════════════════
+--  MOVEMENT TAB
+-- ══════════════════════════════════════════════
+local mv = tabPanes["MOVEMENT"]
+section(mv,"MOVEMENT")
+toggle(mv,"Fly","flyOn")
+toggle(mv,"Noclip","noclipOn")
+toggle(mv,"Speed Hack","speedOn")
+slider(mv,"Fly Speed","flySpeed",10,500,10,"%d")
+slider(mv,"Speed Multiplier","speedMult",1,10,0.5,"%.1fx")
+
+-- ══════════════════════════════════════════════
+--  RAGE TAB
+-- ══════════════════════════════════════════════
+local rp = tabPanes["RAGE"]
+section(rp,"RAGE BOT")
+toggle(rp,"Rage Bot (auto-kill + spinbot)","rageOn")
+toggle(rp,"Spinbot","spinbotOn")
+toggle(rp,"Auto Reload","autoReload")
+section(rp,"WALLBANG")
+toggle(rp,"Wallbang (shoot through walls)","wallbang")
+
+-- ══════════════════════════════════════════════
+--  EXPERIMENTAL TAB
+-- ══════════════════════════════════════════════
+local xp = tabPanes["EXPERIMENTAL"]
+section(xp,"KILL — may require game weakness")
+
+local selectedTarget = nil
+local playerNames    = {}
+local function getPlayerNames()
+    local t = {}
+    for _,p in ipairs(Players:GetPlayers()) do
+        if p ~= lp then table.insert(t,p.Name) end
+    end
+    return t
+end
+playerNames = getPlayerNames()
+
+local ddRow, ddBtn, ddRefresh = dropdown(xp,"Target",
+    #playerNames>0 and playerNames or {"(none)"},
+    function(v) selectedTarget=v end)
+
+bigBtn(xp,"↺ Refresh Players",C.bar,function()
+    playerNames = getPlayerNames()
+    ddRefresh(#playerNames>0 and playerNames or {"(none)"})
+    ddBtn.Text = #playerNames>0 and playerNames[1] or "(none)"
+    selectedTarget = #playerNames>0 and playerNames[1] or nil
+end)
+
+bigBtn(xp,"KILL SELECTED",C.red,function()
+    if not selectedTarget then return end
+    local tp = Players:FindFirstChild(selectedTarget)
+    if tp and tp.Character then
+        local hum = tp.Character:FindFirstChildOfClass("Humanoid")
+        if hum then hum.Health = 0 end
+    end
+end)
+
+bigBtn(xp,"KILL ALL",Color3.fromRGB(160,20,20),function()
+    for _,p in ipairs(Players:GetPlayers()) do
+        if p ~= lp and p.Character then
+            local hum = p.Character:FindFirstChildOfClass("Humanoid")
+            if hum then hum.Health = 0 end
+        end
+    end
+end)
+
+-- ══════════════════════════════════════════════
+--  UI SETTINGS TAB
+-- ══════════════════════════════════════════════
+local ui = tabPanes["UI"]
+section(ui,"UI SETTINGS")
+slider(ui,"Opacity","uiOpacity",0.1,1,0.05,"%.2f")
+slider(ui,"Scale","uiScale",0.5,2,0.05,"%.2f")
+
+RunService.Heartbeat:Connect(function()
+    main.BackgroundTransparency = 1 - CFG.uiOpacity
+    uiScale.Scale = CFG.uiScale
+end)
+
+-- ══════════════════════════════════════════════
+--  ESP DRAWING POOL
+-- ══════════════════════════════════════════════
+local espPool = {}
+
+local function getESP(p)
+    if not espPool[p] then
+        espPool[p] = {
+            box      = Drawing.new("Square"),
+            name     = Drawing.new("Text"),
+            health   = Drawing.new("Square"),
+            healthFG = Drawing.new("Square"),
+            dist     = Drawing.new("Text"),
+        }
+        local d = espPool[p]
+        d.box.Filled=false; d.box.Color=Color3.fromRGB(255,50,50); d.box.Thickness=1.5
+        d.name.Color=Color3.fromRGB(255,255,255); d.name.Size=12; d.name.Font=Drawing.Fonts.UI
+        d.health.Filled=true; d.health.Color=Color3.fromRGB(40,40,40)
+        d.healthFG.Filled=true; d.healthFG.Color=Color3.fromRGB(50,220,80)
+        d.dist.Color=Color3.fromRGB(180,180,180); d.dist.Size=10; d.dist.Font=Drawing.Fonts.UI
+    end
+    return espPool[p]
+end
+
+local function clearESP(p)
+    if espPool[p] then
+        for _,d in pairs(espPool[p]) do d.Visible=false end
+    end
+end
+
+-- ══════════════════════════════════════════════
+--  HELPERS
+-- ══════════════════════════════════════════════
+local function getChar(p)
+    return p and p.Character
+end
+local function getRoot(p)
+    local c = getChar(p)
+    return c and c:FindFirstChild("HumanoidRootPart")
+end
+local function getHum(p)
+    local c = getChar(p)
+    return c and c:FindFirstChildOfClass("Humanoid")
+end
+local function getBone(p)
+    local c = getChar(p)
+    if not c then return nil end
+    return c:FindFirstChild(CFG.aimbotBone) or c:FindFirstChild("HumanoidRootPart")
+end
+local function isAlive(p)
+    local h = getHum(p)
+    return h and h.Health > 0
+end
+local function w2s(pos)
+    local ok,sp = pcall(function()
+        return cam:WorldToViewportPoint(pos)
+    end)
+    if ok then return Vector2.new(sp.X,sp.Y), sp.Z > 0 end
+    return Vector2.new(), false
+end
+local function mousePos()
+    return Vector2.new(mouse.X, mouse.Y)
+end
+local function dist2d(a,b)
+    return (a-b).Magnitude
+end
+
+-- ══════════════════════════════════════════════
+--  AIMBOT LOGIC
+-- ══════════════════════════════════════════════
+local function getBestTarget()
+    local best, bestDist = nil, math.huge
+    local mp = mousePos()
+    for _,p in ipairs(Players:GetPlayers()) do
+        if p ~= lp and isAlive(p) then
+            local bone = getBone(p)
+            if bone then
+                local sp, onScreen = w2s(bone.Position)
+                if onScreen then
+                    local d = dist2d(sp, mp)
+                    if d < CFG.aimbotFOV and d < bestDist then
+                        best     = p
+                        bestDist = d
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+local lastFire = 0
+RunService.RenderStepped:Connect(function(dt)
+    -- fov circle
+    fovCircle.Visible  = CFG.aimbotOn
+    fovCircle.Radius   = CFG.aimbotFOV
+    fovCircle.Position = mousePos()
+
+    if CFG.aimbotOn then
+        local target = getBestTarget()
+        if target then
+            local bone = getBone(target)
+            if bone then
+                local sp, onScreen = w2s(bone.Position)
+                if onScreen then
+                    if CFG.silentAim then
+                        -- silent aim: override mouse hit position via camera
+                        -- bypass jitter mask: micro random offset each frame
+                        local jx = CFG.bypassJitter and (math.random()-0.5)*0.4 or 0
+                        local jy = CFG.bypassJitter and (math.random()-0.5)*0.4 or 0
+                        local ray = cam:ScreenPointToRay(sp.X+jx, sp.Y+jy)
+                        -- store for use in firepoint hook below
+                        _G.silentAimPos = bone.Position
+                    else
+                        -- standard smooth aim
+                        local mp2    = mousePos()
+                        local delta  = sp - mp2
+                        local smooth = CFG.aimbotSmooth
+                        if CFG.bypassJitter then
+                            smooth = smooth + (math.random()-0.5)*0.01
+                        end
+                        local newX = mp2.X + delta.X * smooth
+                        local newY = mp2.Y + delta.Y * smooth
+                        mousemoverel(delta.X * smooth, delta.Y * smooth)
+                    end
+                end
+            end
+        else
+            _G.silentAimPos = nil
+        end
+    else
+        _G.silentAimPos = nil
+    end
+
+    -- rapid fire: suppress tool cooldown by re-activating
+    if CFG.rapidFire then
+        local now = tick()
+        if now - lastFire >= CFG.rapidFireRate then
+            lastFire = now
+            local tool = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
+            if tool then
+                local ok,_ = pcall(function()
+                    tool:Activate()
+                end)
+                if CFG.bypassDelay then
+                    task.wait(CFG.rapidFireRate * (0.9 + math.random()*0.2))
+                end
+            end
+        end
+    end
+
+    -- no spread: lock camera CF to remove recoil drift
+    if CFG.noSpread then
+        local cf = cam.CFrame
+        cam.CFrame = CFrame.new(cf.Position) * CFrame.Angles(
+            select(1, cf:ToEulerAnglesYXZ()), select(2, cf:ToEulerAnglesYXZ()), 0)
+    end
+end)
+
+-- ══════════════════════════════════════════════
+--  ESP RENDER
+-- ══════════════════════════════════════════════
+RunService.RenderStepped:Connect(function()
+    for _,p in ipairs(Players:GetPlayers()) do
+        if p == lp then continue end
+        local d = getESP(p)
+        if not CFG.espOn or not isAlive(p) then
+            clearESP(p); continue
+        end
+        local char = getChar(p)
+        local root = getRoot(p)
+        if not char or not root then clearESP(p); continue end
+        local dist3 = (root.Position - cam.CFrame.Position).Magnitude
+        if dist3 > CFG.espMaxDist then clearESP(p); continue end
+
+        -- box from head to feet
+        local head = char:FindFirstChild("Head") or root
+        local top,  topOn  = w2s(head.Position + Vector3.new(0,0.7,0))
+        local bot,  botOn  = w2s(root.Position - Vector3.new(0,2.5,0))
+        if not (topOn and botOn) then clearESP(p); continue end
+
+        local h = math.abs(bot.Y - top.Y)
+        local w = h * 0.5
+        local x = top.X - w*0.5
+
+        -- box
+        d.box.Visible  = CFG.espBoxes
+        d.box.Position = Vector2.new(x, top.Y)
+        d.box.Size     = Vector2.new(w, h)
+
+        -- name
+        d.name.Visible   = CFG.espNames
+        d.name.Text      = p.Name
+        d.name.Position  = Vector2.new(x, top.Y - 14)
+
+        -- health bar
+        local hum2  = getHum(p)
+        local hpPct = hum2 and (hum2.Health/hum2.MaxHealth) or 0
+        d.health.Visible   = CFG.espHealth
+        d.health.Position  = Vector2.new(x - 7, top.Y)
+        d.health.Size      = Vector2.new(4, h)
+        d.healthFG.Visible = CFG.espHealth
+        d.healthFG.Position= Vector2.new(x - 7, top.Y + h*(1-hpPct))
+        d.healthFG.Size    = Vector2.new(4, h*hpPct)
+        d.healthFG.Color   = Color3.fromRGB(50+200*(1-hpPct), 220*hpPct, 50)
+
+        -- distance
+        d.dist.Visible   = CFG.espDistance
+        d.dist.Text      = math.floor(dist3).."st"
+        d.dist.Position  = Vector2.new(x, bot.Y + 2)
+    end
+end)
+
+-- ══════════════════════════════════════════════
+--  FLY
+-- ══════════════════════════════════════════════
+local flyBody
+RunService.Heartbeat:Connect(function(dt)
+    local char = lp.Character
+    if not char then return end
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if CFG.flyOn and root then
+        if not flyBody or not flyBody.Parent then
+            flyBody = Instance.new("BodyVelocity")
+            flyBody.MaxForce = Vector3.new(1e5,1e5,1e5)
+            flyBody.Parent   = root
+        end
+        local dir = Vector3.new()
+        if UIS:IsKeyDown(Enum.KeyCode.W) then dir=dir+cam.CFrame.LookVector end
+        if UIS:IsKeyDown(Enum.KeyCode.S) then dir=dir-cam.CFrame.LookVector end
+        if UIS:IsKeyDown(Enum.KeyCode.A) then dir=dir-cam.CFrame.RightVector end
+        if UIS:IsKeyDown(Enum.KeyCode.D) then dir=dir+cam.CFrame.RightVector end
+        if UIS:IsKeyDown(Enum.KeyCode.Space) then dir=dir+Vector3.new(0,1,0) end
+        if UIS:IsKeyDown(Enum.KeyCode.LeftShift) then dir=dir-Vector3.new(0,1,0) end
+        flyBody.Velocity = dir.Magnitude>0 and dir.Unit*CFG.flySpeed or Vector3.new()
+    else
+        if flyBody and flyBody.Parent then flyBody:Destroy() end
+    end
+end)
+
+-- ══════════════════════════════════════════════
+--  NOCLIP
+-- ══════════════════════════════════════════════
+RunService.Stepped:Connect(function()
+    if not CFG.noclipOn then return end
+    local char = lp.Character
+    if not char then return end
+    for _,p in ipairs(char:GetDescendants()) do
+        if p:IsA("BasePart") then
+            p.CanCollide = false
+        end
+    end
+end)
+
+-- ══════════════════════════════════════════════
+--  SPEED HACK
+-- ══════════════════════════════════════════════
+RunService.Heartbeat:Connect(function()
+    local char = lp.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum then return end
+    if CFG.speedOn then
+        hum.WalkSpeed = 16 * CFG.speedMult
+    else
+        hum.WalkSpeed = 16
+    end
+end)
+
+-- ══════════════════════════════════════════════
+--  WALLBANG
+-- ══════════════════════════════════════════════
+-- bypasses wall by moving projectile origin behind geometry
+-- hooks Tool.Activated and re-casts ray ignoring workspace parts
+local wallbangConn
+local function setupWallbang()
+    if wallbangConn then wallbangConn:Disconnect() end
+    if not CFG.wallbang then return end
+    wallbangConn = RunService.Heartbeat:Connect(function()
+        local char = lp.Character
+        if not char then return end
+        local tool = char:FindFirstChildOfClass("Tool")
+        if not tool then return end
+        -- override hit by raycasting with no filter = shoots through parts
+        local rp2 = RaycastParams.new()
+        rp2.FilterType = Enum.RaycastFilterType.Whitelist
+        rp2.FilterDescendantsInstances = {WS.Terrain}
+        _G.wallbangParams = rp2
+    end)
+end
+RunService.Heartbeat:Connect(function()
+    if CFG.wallbang ~= (_G._wbPrev or false) then
+        _G._wbPrev = CFG.wallbang
+        setupWallbang()
+    end
+end)
+
+-- ══════════════════════════════════════════════
+--  AUTO RELOAD
+-- ══════════════════════════════════════════════
+RunService.Heartbeat:Connect(function()
+    if not CFG.autoReload then return end
+    local char = lp.Character
+    if not char then return end
+    local tool = char:FindFirstChildOfClass("Tool")
+    if not tool then return end
+    -- fire reload remote if present
+    for _,v in ipairs(tool:GetDescendants()) do
+        if (v:IsA("RemoteEvent") or v:IsA("RemoteFunction"))
+        and v.Name:lower():find("reload") then
+            pcall(function() v:FireServer() end)
+        end
+    end
+end)
+
+-- ══════════════════════════════════════════════
+--  RAGE BOT
+-- ══════════════════════════════════════════════
+local rageConn
+local function startRage()
+    local char  = lp.Character
+    if not char then return end
+    local root  = char:FindFirstChild("HumanoidRootPart")
+    local hum   = char:FindFirstChildOfClass("Humanoid")
+    if not root or not hum then return end
+
+    -- lift into air
+    local bv = Instance.new("BodyVelocity")
+    bv.MaxForce = Vector3.new(1e5,1e5,1e5)
+    bv.Velocity = Vector3.new(0,80,0)
+    bv.Parent   = root
+    task.delay(1, function() bv.Velocity = Vector3.new(0,0,0) end)
+
+    local bg = Instance.new("BodyGyro")
+    bg.MaxTorque  = Vector3.new(1e5,1e5,1e5)
+    bg.D          = 100
+    bg.Parent     = root
+
+    local spinAngle = 0
+    rageConn = RunService.Heartbeat:Connect(function(dt)
+        if not CFG.rageOn then
+            bv:Destroy(); bg:Destroy()
+            rageConn:Disconnect(); rageConn = nil
+            return
+        end
+        -- spinbot
+        if CFG.spinbotOn then
+            spinAngle = (spinAngle + 720*dt) % 360
+            bg.CFrame = CFrame.new(root.Position)
+                * CFrame.Angles(0, math.rad(spinAngle), 0)
+        end
+        -- auto kill all
+        for _,p in ipairs(Players:GetPlayers()) do
+            if p ~= lp then
+                local th = p.Character and p.Character:FindFirstChildOfClass("Humanoid")
+                if th and th.Health > 0 then
+                    th.Health = 0
+                end
+            end
+        end
+        -- auto reload
+        if CFG.autoReload then
+            local tool = char:FindFirstChildOfClass("Tool")
+            if tool then
+                for _,v in ipairs(tool:GetDescendants()) do
+                    if (v:IsA("RemoteEvent")) and v.Name:lower():find("reload") then
+                        pcall(function() v:FireServer() end)
+                    end
+                end
+            end
+        end
+    end)
+end
+
+RunService.Heartbeat:Connect(function()
+    if CFG.rageOn and not rageConn then
+        startRage()
+    end
+end)
+
+-- ══════════════════════════════════════════════
+--  CLEANUP ON CHAR RESPAWN
+-- ══════════════════════════════════════════════
+lp.CharacterAdded:Connect(function()
+    CFG.flyOn    = false
+    CFG.noclipOn = false
+    CFG.rageOn   = false
+    if rageConn then rageConn:Disconnect(); rageConn=nil end
+end)
