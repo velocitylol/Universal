@@ -1,650 +1,478 @@
---!nocheck
--- UGC Menu — Delta/LuaU correct boot
+-- LuaU | Delta Executor | RecompilerUI.lua
+-- Target: game workspace dump → workspace/justagame_1/
 
--- ══════════════════════════════════════════════
---  DELTA HTTP COMPAT
--- ══════════════════════════════════════════════
-local function httpGet(url)
-    -- Delta exposes http.get or request(), not game:HttpGet
-    if http and http.get then
-        local res = http.get(url)
-        return res
-    elseif request then
-        local res = request({ Url=url, Method="GET" })
-        return res and res.Body
-    elseif syn and syn.request then
-        local res = syn.request({ Url=url, Method="GET" })
-        return res and res.Body
-    end
-    -- fallback — some Delta builds still expose this
-    local ok, res = pcall(function()
-        return game:HttpGet(url)
-    end)
-    return ok and res or nil
-end
-
--- ══════════════════════════════════════════════
---  READINESS — executor injects mid-session
---  game.Loaded already fired, don't Wait on it
--- ══════════════════════════════════════════════
 local Players = game:GetService("Players")
-local RS      = game:GetService("ReplicatedStorage")
-local HS      = game:GetService("HttpService")
-
-local lp = Players.LocalPlayer
-if not lp then
-    Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
-    lp = Players.LocalPlayer
-end
-if not lp then
-    warn("[UGC] LocalPlayer nil — abort")
-    return
-end
-
--- ══════════════════════════════════════════════
---  RAYFIELD
--- ══════════════════════════════════════════════
-local Rayfield
-do
-    local src = httpGet("https://sirius.menu/rayfield")
-    if not src or src == "" then
-        warn("[UGC] HTTP fetch failed — check Delta HTTP toggle")
-        return
-    end
-    local ok, res = pcall(loadstring, src)
-    if not ok or not res then
-        warn("[UGC] loadstring failed: " .. tostring(res))
-        return
-    end
-    local ok2, res2 = pcall(res)
-    if not ok2 or not res2 then
-        warn("[UGC] Rayfield exec failed: " .. tostring(res2))
-        return
-    end
-    Rayfield = res2
-end
-
--- ══════════════════════════════════════════════
---  REMOTES
--- ══════════════════════════════════════════════
-local Remotes
-do
-    local ok, res = pcall(function()
-        return RS:WaitForChild("Remotes", 10)
-    end)
-    if ok and res then
-        Remotes = res
-    else
-        warn("[UGC] Remotes not found — abort")
-        return
-    end
-end
-
-local function R(name)
-    local ok, res = pcall(function()
-        return Remotes:WaitForChild(name, 5)
-    end)
-    return (ok and res) or nil
-end
-
-local function fire(name, ...)
-    local r = R(name)
-    if not r or not r:IsA("RemoteEvent") then return end
-    local a = {...}
-    pcall(function() r:FireServer(table.unpack(a)) end)
-end
-
-local function invoke(name, ...)
-    local r = R(name)
-    if not r or not r:IsA("RemoteFunction") then return nil end
-    local a = {...}
-    local ok, res = pcall(function()
-        return r:InvokeServer(table.unpack(a))
-    end)
-    return ok and res or nil
-end
-
--- ══════════════════════════════════════════════
---  WINDOW
--- ══════════════════════════════════════════════
-local Window
-do
-    local ok, res = pcall(function()
-        return Rayfield:CreateWindow({
-            Name            = "UGC Menu",
-            LoadingTitle    = "UGC Menu",
-            LoadingSubtitle = "79048085381484",
-            ConfigurationSaving = {
-                Enabled  = true,
-                FileName = "UGCMenu",
-            },
-            Discord   = { Enabled = false },
-            KeySystem = false,
-        })
-    end)
-    if not ok or not res then
-        warn("[UGC] Window failed: " .. tostring(res))
-        return
-    end
-    Window = res
-end
-
--- ══════════════════════════════════════════════
---  WIDGET HELPERS
--- ══════════════════════════════════════════════
-local function notify(title, text)
-    pcall(function()
-        Rayfield:Notify({
-            Title    = tostring(title),
-            Content  = tostring(text),
-            Duration = 4,
-        })
-    end)
-end
-
-local function makeTab(name, icon)
-    local ok, t = pcall(function()
-        return Window:CreateTab(name, icon)
-    end)
-    return (ok and t) or nil
-end
-
-local function btn(tab, name, cb)
-    if not tab then return end
-    pcall(function()
-        tab:CreateButton({ Name=name, Callback=cb })
-    end)
-end
-
-local function inp(tab, name, ph, cb)
-    if not tab then return end
-    pcall(function()
-        tab:CreateInput({
-            Name=name,
-            PlaceholderText=ph,
-            RemoveTextAfterFocusLost=false,
-            Callback=cb,
-        })
-    end)
-end
-
-local function drop(tab, name, opts, def, flag, cb)
-    if not tab then return end
-    pcall(function()
-        tab:CreateDropdown({
-            Name=name, Options=opts,
-            CurrentOption={def}, Flag=flag,
-            Callback=cb,
-        })
-    end)
-end
-
-local function sec(tab, name)
-    if not tab then return end
-    pcall(function() tab:CreateSection(name) end)
-end
-
-local function div(tab)
-    if not tab then return end
-    pcall(function() tab:CreateDivider() end)
-end
-
--- ══════════════════════════════════════════════
---  TAB: ECONOMY
--- ══════════════════════════════════════════════
-local TabEco = makeTab("Economy", "coins")
-
-btn(TabEco, "Claim Daily Reward", function()
-    fire("ClaimDaily")
-    notify("ClaimDaily", "fired")
-end)
-
-btn(TabEco, "Claim All Indexes (1-20)", function()
-    task.spawn(function()
-        for i = 1, 20 do
-            task.wait(0.12)
-            fire("ClaimIndex", i)
-        end
-        notify("ClaimIndex", "swept 1-20")
-    end)
-end)
-
-btn(TabEco, "Spin Wheel", function()
-    local res = invoke("SpinWheel")
-    notify("SpinWheel", "result: " .. tostring(res))
-end)
-
-btn(TabEco, "Spin Wheel x10", function()
-    task.spawn(function()
-        for i = 1, 10 do
-            task.wait(0.15)
-            invoke("SpinWheel")
-        end
-        notify("SpinWheel", "10 spins sent")
-    end)
-end)
-
-btn(TabEco, "Bank Withdraw (max)", function()
-    local res = invoke("BankWithdraw", math.huge)
-    if not res then res = invoke("BankWithdraw", 999999999) end
-    notify("BankWithdraw", "result: " .. tostring(res))
-end)
-
-btn(TabEco, "Rebirth", function()
-    local res = invoke("Rebirth")
-    notify("Rebirth", "result: " .. tostring(res))
-end)
-
-btn(TabEco, "Sell All Cards", function()
-    local res = invoke("SellCards", "all")
-    if not res then res = invoke("SellCards", {all=true}) end
-    notify("SellCards", "result: " .. tostring(res))
-end)
-
-local upgradeIndex = 1
-inp(TabEco, "Upgrade Index", "1", function(v)
-    upgradeIndex = tonumber(v) or 1
-end)
-btn(TabEco, "Buy Upgrade", function()
-    fire("BuyUpgrade", upgradeIndex)
-    notify("BuyUpgrade", "index " .. upgradeIndex)
-end)
-
-btn(TabEco, "Buy Unlock", function()
-    fire("BuyUnlock", 1)
-    notify("BuyUnlock", "fired")
-end)
-
-local codeInput = ""
-inp(TabEco, "Redeem Code", "enter code...", function(v)
-    codeInput = v
-end)
-btn(TabEco, "Redeem", function()
-    if codeInput == "" then
-        notify("RedeemCode", "enter a code first")
-        return
-    end
-    local res = invoke("RedeemCode", codeInput)
-    notify("RedeemCode", tostring(res))
-end)
-
--- ══════════════════════════════════════════════
---  TAB: CARDS
--- ══════════════════════════════════════════════
-local TabCards = makeTab("Cards", "layers")
-
-local packId = "pack_1"
-inp(TabCards, "Pack ID", "pack_1", function(v) packId = v end)
-
-btn(TabCards, "Open Pack", function()
-    local res = invoke("OpenPack", packId)
-    notify("OpenPack", "result: " .. tostring(res))
-end)
-
-btn(TabCards, "Open Pack Sweep (1-10)", function()
-    task.spawn(function()
-        for i = 1, 10 do
-            task.wait(0.2)
-            invoke("OpenPack", "pack_" .. i)
-            invoke("OpenPack", i)
-        end
-        notify("OpenPack", "swept 1-10")
-    end)
-end)
-
-local cardId = ""
-inp(TabCards, "Card ID", "card id or index", function(v) cardId = v end)
-
-btn(TabCards, "Fire CardRevealed", function()
-    fire("CardRevealed", cardId ~= "" and cardId or 1)
-    notify("CardRevealed", "fired")
-end)
-
-local selectedCardAction = "sell"
-drop(TabCards, "Card Action",
-    {"sell","grade","lock","unlock","favourite","delete"},
-    "sell", "CardActionDrop",
-    function(v) selectedCardAction = v[1] or "sell" end
-)
-btn(TabCards, "Execute Card Action", function()
-    local res = invoke("CardAction",
-        selectedCardAction,
-        cardId ~= "" and cardId or 1
-    )
-    notify("CardAction", tostring(res))
-end)
-
-btn(TabCards, "Grade Held Card", function()
-    local res = invoke("GradeHeld", cardId ~= "" and cardId or 1)
-    notify("GradeHeld", tostring(res))
-end)
-
-btn(TabCards, "Swap Card (1 to 2)", function()
-    fire("SwapCard", 1, 2)
-    notify("SwapCard", "fired")
-end)
-
-local selectedSort = "value"
-drop(TabCards, "Sort Mode",
-    {"value","name","grade","rarity","newest","oldest"},
-    "value", "SortDrop",
-    function(v) selectedSort = v[1] or "value" end
-)
-btn(TabCards, "Sort Cards", function()
-    fire("SortCards", selectedSort)
-    notify("SortCards", selectedSort)
-end)
-
-btn(TabCards, "Fire BoosterOpened", function()
-    fire("BoosterOpened", 1)
-    notify("BoosterOpened", "fired")
-end)
-
--- ══════════════════════════════════════════════
---  TAB: PETS
--- ══════════════════════════════════════════════
-local TabPets = makeTab("Pets", "star")
-
-local petId = ""
-inp(TabPets, "Pet / Egg ID", "id or leave blank",
-    function(v) petId = v end)
-
-local selectedPetAction = "equip"
-drop(TabPets, "Pet Action",
-    {"equip","unequip","fuse","sell","lock","delete"},
-    "equip", "PetActionDrop",
-    function(v) selectedPetAction = v[1] or "equip" end
-)
-btn(TabPets, "Execute Pet Action", function()
-    fire("PetAction", selectedPetAction,
-        petId ~= "" and petId or 1)
-    notify("PetAction", selectedPetAction)
-end)
-
-local eggId = ""
-inp(TabPets, "Egg ID", "egg_1 or index",
-    function(v) eggId = v end)
-
-btn(TabPets, "Buy Egg", function()
-    local res = invoke("BuyEgg", eggId ~= "" and eggId or 1)
-    notify("BuyEgg", tostring(res))
-end)
-
-btn(TabPets, "Fire EggHatched", function()
-    fire("EggHatched", eggId ~= "" and eggId or 1)
-    notify("EggHatched", "fired")
-end)
-
--- ══════════════════════════════════════════════
---  TAB: WORLD
--- ══════════════════════════════════════════════
-local TabWorld = makeTab("World", "map")
-
-btn(TabWorld, "Go Hub", function()
-    fire("GoHub")
-    notify("GoHub", "fired")
-end)
-
-local plotId = ""
-inp(TabWorld, "Plot ID", "plot id or index",
-    function(v) plotId = v end)
-btn(TabWorld, "Go To Plot", function()
-    fire("GoPlot", plotId ~= "" and plotId or 1)
-    notify("GoPlot", "fired")
-end)
-
-local gotoTarget = ""
-inp(TabWorld, "GoTo Target", "location name or id",
-    function(v) gotoTarget = v end)
-btn(TabWorld, "Go To Location", function()
-    fire("GoTo", gotoTarget ~= "" and gotoTarget or "hub")
-    notify("GoTo", gotoTarget)
-end)
-
-btn(TabWorld, "Refill Stock", function()
-    fire("RefillStock")
-    notify("RefillStock", "fired")
-end)
-
-local selectedWeather = "rain"
-drop(TabWorld, "Weather Type",
-    {"rain","storm","sun","snow","fog","wind"},
-    "rain", "WeatherDrop",
-    function(v) selectedWeather = v[1] or "rain" end
-)
-btn(TabWorld, "Trigger Weather Machine", function()
-    fire("WeatherMachine", selectedWeather)
-    fire("WeatherStarted", selectedWeather)
-    notify("Weather", selectedWeather .. " triggered")
-end)
-
-btn(TabWorld, "Spoof Merchant Arrived", function()
-    fire("MerchantArrived")
-    notify("MerchantArrived", "fired")
-end)
-
-local nullityId = ""
-inp(TabWorld, "Nullity Item ID", "item id",
-    function(v) nullityId = v end)
-btn(TabWorld, "Nullity Buy", function()
-    fire("NullityBuy", nullityId ~= "" and nullityId or 1)
-    notify("NullityBuy", "fired")
-end)
-
--- ══════════════════════════════════════════════
---  TAB: SOCIAL
--- ══════════════════════════════════════════════
-local TabSocial = makeTab("Social", "users")
-
-btn(TabSocial, "Dump Server State", function()
-    local res = invoke("GetState")
-    if res then
-        local ok, enc = pcall(function()
-            return HS:JSONEncode(res)
-        end)
-        print("[GetState]", ok and enc or tostring(res))
-        notify("GetState", "dumped to console")
-    else
-        notify("GetState", "returned nil")
-    end
-end)
-
-btn(TabSocial, "Check Group Membership", function()
-    fire("CheckGroup", lp.UserId)
-    notify("CheckGroup", "fired")
-end)
-
-local giftTarget = ""
-local giftItemId = ""
-inp(TabSocial, "Gift Target (name)", "player name",
-    function(v) giftTarget = v end)
-inp(TabSocial, "Gift Item ID", "item id or card id",
-    function(v) giftItemId = v end)
-
-btn(TabSocial, "Send Gift Offer", function()
-    if giftTarget == "" then
-        notify("GiftOffer", "enter target name first")
-        return
-    end
-    local tp = Players:FindFirstChild(giftTarget)
-    if not tp then
-        notify("GiftOffer", "player not found")
-        return
-    end
-    fire("GiftOffer", tp.UserId,
-        giftItemId ~= "" and giftItemId or 1)
-    notify("GiftOffer", "sent to " .. giftTarget)
-end)
-
-local selectedReply = "accept"
-drop(TabSocial, "Gift Reply",
-    {"accept","decline"},
-    "accept", "GiftReplyDrop",
-    function(v) selectedReply = v[1] or "accept" end
-)
-btn(TabSocial, "Fire Gift Reply", function()
-    fire("GiftReply", selectedReply,
-        giftItemId ~= "" and giftItemId or 1)
-    notify("GiftReply", selectedReply)
-end)
-
-btn(TabSocial, "Broadcast Best Pull", function()
-    fire("BestPull",
-        giftItemId ~= "" and giftItemId or "rare_card_1")
-    notify("BestPull", "fired")
-end)
-
--- ══════════════════════════════════════════════
---  TAB: GAME SETTINGS
--- ══════════════════════════════════════════════
-local TabSettings = makeTab("Settings", "settings")
-
-local settingKey = ""
-local settingVal = ""
-inp(TabSettings, "Setting Key", "e.g. music, sfx, quality",
-    function(v) settingKey = v end)
-inp(TabSettings, "Setting Value", "true / false / number",
-    function(v) settingVal = v end)
-btn(TabSettings, "Set Setting", function()
-    if settingKey == "" then
-        notify("SetSetting", "enter a key first")
-        return
-    end
-    local val = settingVal
-    if val == "true"  then val = true  end
-    if val == "false" then val = false end
-    local num = tonumber(val)
-    if num then val = num end
-    fire("SetSetting", settingKey, val)
-    notify("SetSetting", settingKey .. " = " .. tostring(val))
-end)
-
-btn(TabSettings, "Skip Tutorial (1-10)", function()
-    task.spawn(function()
-        for i = 1, 10 do
-            task.wait(0.1)
-            fire("TutorialStep", i)
-        end
-        notify("TutorialStep", "steps 1-10 fired")
-    end)
-end)
-
-btn(TabSettings, "Spoof VIP Unlocked", function()
-    fire("VipUnlocked", lp.UserId)
-    notify("VipUnlocked", "fired")
-end)
-
-local collectId = ""
-inp(TabSettings, "Collect Item ID", "item / coin / gem id",
-    function(v) collectId = v end)
-btn(TabSettings, "Fire Collected", function()
-    fire("Collected", collectId ~= "" and collectId or 1)
-    notify("Collected", "fired")
-end)
-
-local stateKey = ""
-local stateVal = ""
-inp(TabSettings, "State Key", "e.g. coins, gems, level",
-    function(v) stateKey = v end)
-inp(TabSettings, "State Value", "value",
-    function(v) stateVal = v end)
-btn(TabSettings, "Fire StateChanged", function()
-    if stateKey == "" then
-        notify("StateChanged", "enter a key first")
-        return
-    end
-    local val = tonumber(stateVal) or stateVal
-    fire("StateChanged", stateKey, val)
-    notify("StateChanged", stateKey .. " = " .. tostring(val))
-end)
-
--- ══════════════════════════════════════════════
---  TAB: ADMIN
--- ══════════════════════════════════════════════
-local TabAdmin = makeTab("Admin", "shield")
-
-sec(TabAdmin, "AdminAction — RemoteFunction (confirmed)")
-
-btn(TabAdmin, "Check Admin Flag in State", function()
-    local res = invoke("GetState")
-    if type(res) == "table" then
-        local flag = res.admin or res.isAdmin
-                  or res.rank  or res.role or "not found"
-        notify("Admin Flag", "value: " .. tostring(flag))
-        print("[AdminFlag]", flag)
-    else
-        notify("Admin Flag", "state: " .. tostring(res))
-    end
-end)
-
-local adminActions = {
-    "announce","kick","ban","teleport","give","setrank",
-    "god","speed","fly","shutdown","clear","respawn",
-    "getplayers","getlogs","getstate","promote","demote",
+local LocalPlayer = Players.LocalPlayer
+local RunService = game:GetService("RunService")
+
+-- ░░ SERVICES + ROOTS ░░
+local roots = {
+    Scripts    = game:GetService("ServerScriptService"),
+    Remotes    = game:GetService("ReplicatedStorage"),
+    StarterGui = game:GetService("StarterGui"),
+    Workspace  = game:GetService("Workspace"),
+    Players    = game:GetService("Players"),
+    Lighting   = game:GetService("Lighting"),
+    ReplicatedFirst = game:GetService("ReplicatedFirst"),
 }
-local selectedAdminAction = "announce"
-drop(TabAdmin, "Admin Action Type",
-    adminActions, "announce", "AdminActionDrop",
-    function(v) selectedAdminAction = v[1] or "announce" end
+
+local DUMP_ROOT = "workspace/justagame_1"
+
+-- ░░ FILESYSTEM HELPERS ░░
+local function ensureDir(path)
+    if not isfolder(path) then
+        makefolder(path)
+    end
+end
+
+local function safeWrite(path, content)
+    local ok, err = pcall(writefile, path, content)
+    if not ok then
+        warn("[Recompiler] Write failed: " .. path .. " | " .. tostring(err))
+    end
+end
+
+local function sanitizeName(name)
+    return tostring(name):gsub("[^%w_%-]", "_")
+end
+
+-- ░░ RECURSIVE INSTANCE SCANNER ░░
+local function getPath(obj)
+    local parts = {}
+    local cur = obj
+    while cur and cur ~= game do
+        table.insert(parts, 1, sanitizeName(cur.Name))
+        cur = cur.Parent
+    end
+    return "game." .. table.concat(parts, ".")
+end
+
+local function classifyInstance(obj)
+    local c = obj.ClassName
+    if c:find("Script") then return "Script"
+    elseif c:find("RemoteEvent") or c:find("RemoteFunction") or c:find("BindableEvent") or c:find("BindableFunction") then return "Remote"
+    elseif c:find("ModuleScript") then return "Module"
+    elseif c:find("LocalScript") then return "LocalScript"
+    elseif c:find("StringValue") or c:find("IntValue") or c:find("BoolValue") or c:find("NumberValue") then return "Value"
+    elseif c:find("Model") or c:find("Part") or c:find("MeshPart") or c:find("UnionOperation") then return "WorldObject"
+    else return "Misc" end
+end
+
+local function tryGetSource(obj)
+    local ok, src = pcall(function()
+        return game:HttpGet and decompile and decompile(obj) or nil
+    end)
+    if ok and src and #src > 0 then return src end
+    -- Delta decompile hook
+    local ok2, src2 = pcall(decompile, obj)
+    if ok2 and src2 and #src2 > 0 then return src2 end
+    return nil
+end
+
+-- ░░ COLLECTION BUCKETS ░░
+local collected = {
+    Scripts    = {},
+    Remotes    = {},
+    Modules    = {},
+    LocalScripts = {},
+    Values     = {},
+    Misc       = {},
+}
+
+local function scanTree(root, rootName)
+    local stack = {root}
+    while #stack > 0 do
+        local obj = table.remove(stack)
+        local ok, children = pcall(function() return obj:GetChildren() end)
+        if ok then
+            for _, child in ipairs(children) do
+                local kind = classifyInstance(child)
+                local entry = {
+                    name      = child.Name,
+                    class     = child.ClassName,
+                    path      = getPath(child),
+                    rootLabel = rootName,
+                    source    = nil,
+                }
+
+                if kind == "Script" then
+                    entry.source = tryGetSource(child)
+                    table.insert(collected.Scripts, entry)
+                elseif kind == "Remote" then
+                    table.insert(collected.Remotes, entry)
+                elseif kind == "Module" then
+                    entry.source = tryGetSource(child)
+                    table.insert(collected.Modules, entry)
+                elseif kind == "LocalScript" then
+                    entry.source = tryGetSource(child)
+                    table.insert(collected.LocalScripts, entry)
+                elseif kind == "Value" then
+                    local val = ""
+                    pcall(function() val = tostring(child.Value) end)
+                    entry.value = val
+                    table.insert(collected.Values, entry)
+                else
+                    table.insert(collected.Misc, entry)
+                end
+
+                table.insert(stack, child)
+            end
+        end
+    end
+end
+
+-- ░░ DUMP BUILDERS ░░
+local function buildScriptDump(list, label)
+    local lines = {
+        "-- ============================================",
+        "-- " .. label .. " DUMP",
+        "-- Generated: " .. os.date("%Y-%m-%d %H:%M:%S"),
+        "-- Count: " .. #list,
+        "-- ============================================",
+        "",
+    }
+    for _, e in ipairs(list) do
+        table.insert(lines, "-- ┌─ " .. e.class .. " : " .. e.name)
+        table.insert(lines, "-- │  PATH   : " .. e.path)
+        table.insert(lines, "-- │  ROOT   : " .. e.rootLabel)
+        if e.source then
+            table.insert(lines, "-- └─ SOURCE ─────────────────────────────────")
+            table.insert(lines, e.source)
+            table.insert(lines, "-- ─────────────────────────────────────────────")
+        else
+            table.insert(lines, "-- └─ SOURCE : [decompile unavailable or empty]")
+        end
+        table.insert(lines, "")
+    end
+    return table.concat(lines, "\n")
+end
+
+local function buildRemoteDump(list)
+    local lines = {
+        "-- ============================================",
+        "-- REMOTE / BINDABLE DUMP",
+        "-- Generated: " .. os.date("%Y-%m-%d %H:%M:%S"),
+        "-- Count: " .. #list,
+        "-- ============================================",
+        "",
+        "-- USAGE GUIDE:",
+        "--   RemoteEvent    → :FireServer(args) / .OnClientEvent:Connect(cb)",
+        "--   RemoteFunction → :InvokeServer(args) / .OnClientInvoke = cb",
+        "--   BindableEvent  → :Fire(args) / .Event:Connect(cb)",
+        "--   BindableFunction → :Invoke(args) / .OnInvoke = cb",
+        "",
+    }
+    for _, e in ipairs(list) do
+        table.insert(lines, "-- ┌─ " .. e.class)
+        table.insert(lines, "--    Name : " .. e.name)
+        table.insert(lines, "--    Path : " .. e.path)
+        table.insert(lines, "--    Root : " .. e.rootLabel)
+        -- usage snippet
+        if e.class == "RemoteEvent" then
+            table.insert(lines, "--    Usage: game." .. e.path:sub(6) .. ":FireServer()")
+            table.insert(lines, "--           game." .. e.path:sub(6) .. ".OnClientEvent:Connect(function(...) end)")
+        elseif e.class == "RemoteFunction" then
+            table.insert(lines, "--    Usage: game." .. e.path:sub(6) .. ":InvokeServer()")
+            table.insert(lines, "--           game." .. e.path:sub(6) .. ".OnClientInvoke = function(...) end")
+        elseif e.class == "BindableEvent" then
+            table.insert(lines, "--    Usage: game." .. e.path:sub(6) .. ":Fire()")
+            table.insert(lines, "--           game." .. e.path:sub(6) .. ".Event:Connect(function(...) end)")
+        elseif e.class == "BindableFunction" then
+            table.insert(lines, "--    Usage: game." .. e.path:sub(6) .. ":Invoke()")
+            table.insert(lines, "--           game." .. e.path:sub(6) .. ".OnInvoke = function(...) end")
+        end
+        table.insert(lines, "-- └────────────────────────────────────────────")
+        table.insert(lines, "")
+    end
+    return table.concat(lines, "\n")
+end
+
+local function buildValuesDump(list)
+    local lines = {
+        "-- ============================================",
+        "-- VALUE INSTANCES DUMP",
+        "-- Generated: " .. os.date("%Y-%m-%d %H:%M:%S"),
+        "-- Count: " .. #list,
+        "-- ============================================",
+        "",
+    }
+    for _, e in ipairs(list) do
+        table.insert(lines, ("%-40s | %-30s | %s"):format(e.name, e.class, e.value or "nil"))
+    end
+    return table.concat(lines, "\n")
+end
+
+local function buildSummary()
+    local lines = {
+        "============================================",
+        "  justagame_1 — RECOMPILE SUMMARY",
+        "  " .. os.date("%Y-%m-%d %H:%M:%S"),
+        "============================================",
+        "",
+        "  Scripts      : " .. #collected.Scripts,
+        "  LocalScripts : " .. #collected.LocalScripts,
+        "  Modules      : " .. #collected.Modules,
+        "  Remotes      : " .. #collected.Remotes,
+        "  Values       : " .. #collected.Values,
+        "  Misc         : " .. #collected.Misc,
+        "",
+        "  FOLDER LAYOUT:",
+        "  workspace/justagame_1/",
+        "  ├── _SUMMARY.txt",
+        "  ├── Scripts/",
+        "  │   └── ServerScripts.lua",
+        "  ├── LocalScripts/",
+        "  │   └── LocalScripts.lua",
+        "  ├── Modules/",
+        "  │   └── Modules.lua",
+        "  ├── Remotes/",
+        "  │   └── Remotes.lua",
+        "  └── Values/",
+        "      └── Values.lua",
+        "",
+        "============================================",
+    }
+    return table.concat(lines, "\n")
+end
+
+-- ░░ MAIN RECOMPILE PASS ░░
+local function runRecompile(onDone)
+    -- clear & build folder tree
+    if isfolder(DUMP_ROOT) then
+        -- wipe previous pass
+        for _, sub in ipairs({"Scripts","LocalScripts","Modules","Remotes","Values"}) do
+            local p = DUMP_ROOT .. "/" .. sub
+            if isfolder(p) then
+                for _, f in ipairs(listfiles(p)) do
+                    delfile(f)
+                end
+            end
+        end
+    end
+
+    ensureDir(DUMP_ROOT)
+    ensureDir(DUMP_ROOT .. "/Scripts")
+    ensureDir(DUMP_ROOT .. "/LocalScripts")
+    ensureDir(DUMP_ROOT .. "/Modules")
+    ensureDir(DUMP_ROOT .. "/Remotes")
+    ensureDir(DUMP_ROOT .. "/Values")
+
+    -- reset buckets
+    for k in pairs(collected) do collected[k] = {} end
+
+    -- scan every root
+    for label, root in pairs(roots) do
+        local ok, err = pcall(scanTree, root, label)
+        if not ok then
+            warn("[Recompiler] Scan failed for " .. label .. ": " .. tostring(err))
+        end
+    end
+
+    -- also sweep LocalPlayer character + backpack
+    pcall(scanTree, LocalPlayer, "LocalPlayer")
+    pcall(function()
+        scanTree(LocalPlayer:WaitForChild("PlayerGui", 5), "PlayerGui")
+        scanTree(LocalPlayer:WaitForChild("Backpack", 5), "Backpack")
+    end)
+
+    -- write dumps
+    safeWrite(DUMP_ROOT .. "/Scripts/ServerScripts.lua",     buildScriptDump(collected.Scripts,      "SERVER SCRIPTS"))
+    safeWrite(DUMP_ROOT .. "/LocalScripts/LocalScripts.lua", buildScriptDump(collected.LocalScripts, "LOCAL SCRIPTS"))
+    safeWrite(DUMP_ROOT .. "/Modules/Modules.lua",           buildScriptDump(collected.Modules,      "MODULE SCRIPTS"))
+    safeWrite(DUMP_ROOT .. "/Remotes/Remotes.lua",           buildRemoteDump(collected.Remotes))
+    safeWrite(DUMP_ROOT .. "/Values/Values.lua",             buildValuesDump(collected.Values))
+    safeWrite(DUMP_ROOT .. "/_SUMMARY.txt",                  buildSummary())
+
+    if onDone then onDone() end
+end
+
+-- ░░ UI ░░
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name           = "RecompilerUI"
+ScreenGui.ResetOnSpawn   = false
+ScreenGui.DisplayOrder   = 999
+ScreenGui.IgnoreGuiInset = true
+
+-- Delta / executor inject
+pcall(function()
+    ScreenGui.Parent = game:GetService("CoreGui")
+end)
+if not ScreenGui.Parent then
+    ScreenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+end
+
+-- ░░ MAIN FRAME ░░
+local Frame = Instance.new("Frame")
+Frame.Name            = "MainFrame"
+Frame.Size            = UDim2.new(0, 220, 0, 130)
+Frame.Position        = UDim2.new(0.5, -110, 0.5, -65)
+Frame.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+Frame.BorderSizePixel  = 0
+Frame.Active           = true
+Frame.Draggable        = false   -- manual drag below (mobile-safe)
+Frame.Parent           = ScreenGui
+
+local Corner = Instance.new("UICorner")
+Corner.CornerRadius = UDim.new(0, 10)
+Corner.Parent = Frame
+
+local Stroke = Instance.new("UIStroke")
+Stroke.Color     = Color3.fromRGB(60, 60, 75)
+Stroke.Thickness = 1.2
+Stroke.Parent    = Frame
+
+-- title bar
+local TitleBar = Instance.new("Frame")
+TitleBar.Size            = UDim2.new(1, 0, 0, 32)
+TitleBar.BackgroundColor3 = Color3.fromRGB(28, 28, 36)
+TitleBar.BorderSizePixel  = 0
+TitleBar.Parent           = Frame
+
+local TitleCorner = Instance.new("UICorner")
+TitleCorner.CornerRadius = UDim.new(0, 10)
+TitleCorner.Parent = TitleBar
+
+-- square off bottom corners of title bar
+local TitleFix = Instance.new("Frame")
+TitleFix.Size            = UDim2.new(1, 0, 0, 10)
+TitleFix.Position        = UDim2.new(0, 0, 1, -10)
+TitleFix.BackgroundColor3 = Color3.fromRGB(28, 28, 36)
+TitleFix.BorderSizePixel  = 0
+TitleFix.Parent           = TitleBar
+
+local TitleLabel = Instance.new("TextLabel")
+TitleLabel.Size            = UDim2.new(1, -10, 1, 0)
+TitleLabel.Position        = UDim2.new(0, 10, 0, 0)
+TitleLabel.BackgroundTransparency = 1
+TitleLabel.Text            = "⚙  justagame_1 recompiler"
+TitleLabel.TextColor3      = Color3.fromRGB(200, 200, 215)
+TitleLabel.TextSize        = 13
+TitleLabel.Font            = Enum.Font.GothamMedium
+TitleLabel.TextXAlignment  = Enum.TextXAlignment.Left
+TitleLabel.Parent          = TitleBar
+
+-- status label (green, hidden until done)
+local StatusLabel = Instance.new("TextLabel")
+StatusLabel.Size            = UDim2.new(1, -20, 0, 18)
+StatusLabel.Position        = UDim2.new(0, 10, 0, 36)
+StatusLabel.BackgroundTransparency = 1
+StatusLabel.Text            = ""
+StatusLabel.TextColor3      = Color3.fromRGB(80, 220, 100)
+StatusLabel.TextSize        = 11
+StatusLabel.Font            = Enum.Font.GothamMedium
+StatusLabel.TextXAlignment  = Enum.TextXAlignment.Left
+StatusLabel.TextWrapped     = true
+StatusLabel.Parent          = Frame
+
+-- ░░ BUTTON FACTORY ░░
+local function makeButton(labelText, yPos, bgColor, hoverColor)
+    local Btn = Instance.new("TextButton")
+    Btn.Size            = UDim2.new(1, -20, 0, 36)
+    Btn.Position        = UDim2.new(0, 10, 0, yPos)
+    Btn.BackgroundColor3 = bgColor
+    Btn.BorderSizePixel  = 0
+    Btn.Text             = labelText
+    Btn.TextColor3       = Color3.fromRGB(240, 240, 245)
+    Btn.TextSize         = 13
+    Btn.Font             = Enum.Font.GothamBold
+    Btn.AutoButtonColor  = false
+    Btn.Parent           = Frame
+
+    local BtnCorner = Instance.new("UICorner")
+    BtnCorner.CornerRadius = UDim.new(0, 7)
+    BtnCorner.Parent = Btn
+
+    -- hover tint
+    Btn.MouseEnter:Connect(function()
+        Btn.BackgroundColor3 = hoverColor
+    end)
+    Btn.MouseLeave:Connect(function()
+        Btn.BackgroundColor3 = bgColor
+    end)
+
+    return Btn
+end
+
+local RecompileBtn = makeButton(
+    "▶  Recompile",
+    58,
+    Color3.fromRGB(45, 120, 70),
+    Color3.fromRGB(55, 150, 85)
 )
 
-local adminTarget = ""
-local adminArg    = ""
-inp(TabAdmin, "Target", "player / all / server",
-    function(v) adminTarget = v end)
-inp(TabAdmin, "Extra Arg", "value / message / rank",
-    function(v) adminArg = v end)
+local CloseBtn = makeButton(
+    "✕  Close",
+    100,
+    Color3.fromRGB(80, 40, 50),
+    Color3.fromRGB(110, 50, 65)
+)
 
-btn(TabAdmin, "Invoke AdminAction (no-auth probe)", function()
-    local target = adminTarget ~= "" and adminTarget or lp.Name
-    local arg    = adminArg    ~= "" and adminArg    or nil
-    local res    = invoke("AdminAction",
-        selectedAdminAction, target, arg)
-    notify("AdminAction", "result: " .. tostring(res))
-    print("[AdminAction]", selectedAdminAction, target, arg, "->", res)
-end)
+-- ░░ DRAGGABLE — MOBILE SAFE (UIS + touch) ░░
+local UIS = game:GetService("UserInputService")
+local dragging, dragStart, startPos = false, nil, nil
 
-btn(TabAdmin, "Invoke AdminAction (userId variant)", function()
-    local res = invoke("AdminAction",
-        selectedAdminAction,
-        lp.UserId,
-        adminArg ~= "" and adminArg or nil
-    )
-    notify("AdminAction userId", tostring(res))
-    print("[AdminAction userId]", res)
-end)
+local function onDragStart(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+    or input.UserInputType == Enum.UserInputType.Touch then
+        dragging  = true
+        dragStart = input.Position
+        startPos  = Frame.Position
+    end
+end
 
-btn(TabAdmin, "Sweep All AdminAction Types", function()
-    task.spawn(function()
-        for _, action in ipairs(adminActions) do
-            task.wait(0.2)
-            local res = invoke("AdminAction", action, lp.Name)
-            print(("[AdminAction sweep] %s -> %s"):format(
-                action, tostring(res)
-            ))
-        end
-        notify("AdminAction Sweep", "done — check console")
+local function onDragUpdate(input)
+    if dragging and (
+        input.UserInputType == Enum.UserInputType.MouseMovement or
+        input.UserInputType == Enum.UserInputType.Touch
+    ) then
+        local delta = input.Position - dragStart
+        Frame.Position = UDim2.new(
+            startPos.X.Scale,
+            startPos.X.Offset + delta.X,
+            startPos.Y.Scale,
+            startPos.Y.Offset + delta.Y
+        )
+    end
+end
+
+local function onDragEnd(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+    or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = false
+    end
+end
+
+TitleBar.InputBegan:Connect(onDragStart)
+UIS.InputChanged:Connect(onDragUpdate)
+UIS.InputEnded:Connect(onDragEnd)
+
+-- ░░ BUTTON WIRING ░░
+local recompiling = false
+
+RecompileBtn.MouseButton1Click:Connect(function()
+    if recompiling then return end
+    recompiling = true
+    RecompileBtn.Text = "⏳  Working..."
+    RecompileBtn.BackgroundColor3 = Color3.fromRGB(35, 85, 50)
+    StatusLabel.Text  = ""
+
+    -- yield one frame so UI updates before the heavy scan
+    task.wait(0.05)
+
+    local ok, err = pcall(runRecompile, function()
+        StatusLabel.Text = "✔  Done — workspace/justagame_1"
     end)
+
+    if not ok then
+        StatusLabel.Text     = "✘  Error: " .. tostring(err):sub(1, 60)
+        StatusLabel.TextColor3 = Color3.fromRGB(220, 80, 80)
+    end
+
+    RecompileBtn.Text            = "▶  Recompile"
+    RecompileBtn.BackgroundColor3 = Color3.fromRGB(45, 120, 70)
+    recompiling = false
 end)
 
-div(TabAdmin)
-sec(TabAdmin, "AdminAnnounce — RemoteEvent")
-
-local announceMsg = ""
-inp(TabAdmin, "Announce Message", "message text",
-    function(v) announceMsg = v end)
-
-btn(TabAdmin, "Fire AdminAnnounce", function()
-    fire("AdminAnnounce",
-        announceMsg ~= "" and announceMsg or "test")
-    notify("AdminAnnounce", "fired")
-end)
-
-btn(TabAdmin, "AdminAnnounce (table payload)", function()
-    fire("AdminAnnounce", {
-        message = announceMsg ~= "" and announceMsg or "test",
-        sender  = lp.Name,
-        userId  = lp.UserId,
-    })
-    notify("AdminAnnounce", "table payload fired")
+CloseBtn.MouseButton1Click:Connect(function()
+    ScreenGui:Destroy()
 end)
