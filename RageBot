@@ -1,146 +1,63 @@
--- LuaU | Delta Executor | RecompilerUI.lua
--- Full-game dump -> workspace/UGC_1/
--- ASCII-only, defensive, Delta-safe.
-
--- =====================================================================
--- DIAGNOSTIC (prints what Delta exposes so failures are obvious)
--- =====================================================================
-local DIAG_NAMES = {
-    "writefile", "readfile", "isfile", "isfolder",
-    "makefolder", "listfiles", "delfile", "delfolder",
-    "decompile", "getgenv", "getcustomasset", "warn", "print",
-}
-print("[Recompiler] Diagnostics:")
-for _, n in ipairs(DIAG_NAMES) do
-    local v = rawget(_G, n)
-    print(string.format("  %-16s = %s", n, type(v)))
-end
-
--- =====================================================================
--- SAFE GLOBAL ACCESS
--- =====================================================================
-local function hasFn(name)
-    return type(rawget(_G, name)) == "function"
-end
-
-local function safeGetGenv()
-    local g = rawget(_G, "getgenv")
-    if type(g) == "function" then
-        local ok, env = pcall(g)
-        if ok and type(env) == "table" then return env end
-    end
-    return _G
-end
-
-local ENV = safeGetGenv()
-
--- =====================================================================
--- IO GUARD
--- =====================================================================
-local MISSING = {}
-for _, n in ipairs({"writefile", "isfolder", "makefolder", "listfiles"}) do
-    if not hasFn(n) then table.insert(MISSING, n) end
-end
-if #MISSING > 0 then
-    warn("[Recompiler] Missing required globals: " .. table.concat(MISSING, ", "))
-    warn("[Recompiler] Enable file IO in your executor settings and re-run.")
-    return
-end
-
--- resolve remaining globals safely
-local writefile   = rawget(_G, "writefile")
-local isfolder    = rawget(_G, "isfolder")
-local makefolder  = rawget(_G, "makefolder")
-local listfiles   = rawget(_G, "listfiles")
-local delfile     = rawget(_G, "delfile")
-local isfile      = rawget(_G, "isfile")
-local decompileFn = type(rawget(_G, "decompile")) == "function"
-                    and rawget(_G, "decompile") or nil
-
--- =====================================================================
--- SERVICES (resolved individually so one failure doesn't kill the run)
--- =====================================================================
-local function getSvc(name)
-    local ok, svc = pcall(function() return game:GetService(name) end)
-    if ok then return svc end
-    return nil
-end
-
-local Players          = getSvc("Players")
-local LocalPlayer      = Players and Players.LocalPlayer
-local UserInputService = getSvc("UserInputService")
-
-if not Players then
-    warn("[Recompiler] Could not get Players service.")
-    return
-end
-if not LocalPlayer then
-    warn("[Recompiler] No LocalPlayer (run from client).")
-    return
-end
-if not UserInputService then
-    warn("[Recompiler] Could not get UserInputService.")
-    return
-end
+local Players = game:GetService("Players")
+local LocalPlayer = Players.LocalPlayer
+local UserInputService = game:GetService("UserInputService")
 
 local DUMP_ROOT = "workspace/UGC_1"
+
+-- Check for file IO support without using restricted functions
+if not writefile or not makefolder or not isfolder or not listfiles or not delfile then
+    warn("[Recompiler] ERROR: Your executor does not have file IO enabled. Check Delta settings.")
+    return
+end
 
 -- =====================================================================
 -- HELPERS
 -- =====================================================================
 local function ensureDir(path)
     if not isfolder(path) then
-        local ok, err = pcall(makefolder, path)
-        if not ok then
-            warn("[Recompiler] makefolder failed: " .. path .. " | " .. tostring(err))
-        end
+        pcall(makefolder, path)
     end
 end
 
 local function safeWrite(path, content)
-    local ok, err = pcall(writefile, path, content)
-    if not ok then
-        warn("[Recompiler] Write failed: " .. path .. " | " .. tostring(err))
-    end
-    return ok
+    pcall(writefile, path, content)
 end
 
 local function sanitize(name)
     return tostring(name):gsub("[^%w_%-]", "_")
 end
 
-local function classify(obj)
-    local c = obj.ClassName
-    if c == "LocalScript"      then return "LocalScript"
-    elseif c == "ModuleScript" then return "Module"
-    elseif c == "Script"       then return "Script"
-    elseif c == "RemoteEvent" or c == "UnreliableRemoteEvent"
-        or c == "RemoteFunction" or c == "BindableEvent"
-        or c == "BindableFunction" then
-        return "Remote"
-    elseif c == "StringValue"  or c == "IntValue"    or c == "BoolValue"
-        or c == "NumberValue"  or c == "ObjectValue" or c == "Vector3Value"
-        or c == "CFrameValue"  or c == "Color3Value" or c == "BrickColorValue"
-        or c == "RayValue"     or c == "NumberSequenceValue"
-        or c == "ColorSequenceValue" or c == "NumberRangeValue" then
-        return "Value"
-    else
-        return "Misc"
-    end
+local function getTime()
+    local ok, t = pcall(function() return os.date("%Y-%m-%d %H:%M:%S") end)
+    if ok then return t end
+    return "Unknown Time"
 end
 
+-- Safely try decompile, fall back to .Source
 local function getSource(scriptInst)
-    if decompileFn then
-        local ok, src = pcall(decompileFn, scriptInst)
-        if ok and type(src) == "string" and #src > 0 then
-            return src, "decompile"
-        end
+    local ok, src = pcall(function() return decompile(scriptInst) end)
+    if ok and type(src) == "string" and #src > 0 then
+        return src, "decompile"
     end
     local ok2, src2 = pcall(function() return scriptInst.Source end)
     if ok2 and type(src2) == "string" and #src2 > 0 then
         return src2, "source"
     end
     return nil, "unavailable"
+end
+
+local function classify(obj)
+    local c = obj.ClassName
+    if c == "LocalScript" then return "LocalScript"
+    elseif c == "ModuleScript" then return "Module"
+    elseif c == "Script" then return "Script"
+    elseif c == "RemoteEvent" or c == "UnreliableRemoteEvent" or c == "RemoteFunction" or c == "BindableEvent" or c == "BindableFunction" then
+        return "Remote"
+    elseif c == "StringValue" or c == "IntValue" or c == "BoolValue" or c == "NumberValue" or c == "ObjectValue" or c == "Vector3Value" or c == "CFrameValue" or c == "Color3Value" or c == "BrickColorValue" then
+        return "Value"
+    else
+        return "Misc"
+    end
 end
 
 local function getPath(obj)
@@ -169,15 +86,15 @@ local function buildAccessor(inst)
         if i == 1 then
             local ok, svc = pcall(function() return game:GetService(s.Name) end)
             if ok and svc == s then
-                table.insert(pieces, string.format('game:GetService("%s")', escaped))
+                table.insert(pieces, 'game:GetService("' .. escaped .. '")')
             else
-                table.insert(pieces, string.format('game["%s"]', escaped))
+                table.insert(pieces, 'game["' .. escaped .. '"]')
             end
         else
             if isIdent then
                 table.insert(pieces, "." .. s.Name)
             else
-                table.insert(pieces, string.format('["%s"]', escaped))
+                table.insert(pieces, '["' .. escaped .. '"]')
             end
         end
     end
@@ -192,28 +109,22 @@ local function varName(name)
 end
 
 -- =====================================================================
--- ROOTS
--- =====================================================================
-local roots = {
-    { label = "ServerScriptService", svc = getSvc("ServerScriptService") },
-    { label = "ReplicatedStorage",   svc = getSvc("ReplicatedStorage") },
-    { label = "ReplicatedFirst",     svc = getSvc("ReplicatedFirst") },
-    { label = "StarterGui",          svc = getSvc("StarterGui") },
-    { label = "StarterPack",         svc = getSvc("StarterPack") },
-    { label = "StarterPlayer",       svc = getSvc("StarterPlayer") },
-    { label = "Workspace",           svc = getSvc("Workspace") },
-    { label = "Lighting",            svc = getSvc("Lighting") },
-    { label = "SoundService",        svc = getSvc("SoundService") },
-}
-
--- =====================================================================
 -- SCANNER
 -- =====================================================================
+local roots = {
+    { label = "ServerScriptService", svc = game:GetService("ServerScriptService") },
+    { label = "ReplicatedStorage",   svc = game:GetService("ReplicatedStorage") },
+    { label = "ReplicatedFirst",     svc = game:GetService("ReplicatedFirst") },
+    { label = "StarterGui",          svc = game:GetService("StarterGui") },
+    { label = "StarterPack",         svc = game:GetService("StarterPack") },
+    { label = "StarterPlayer",       svc = game:GetService("StarterPlayer") },
+    { label = "Workspace",           svc = game:GetService("Workspace") },
+    { label = "Lighting",            svc = game:GetService("Lighting") },
+    { label = "SoundService",        svc = game:GetService("SoundService") },
+}
+
 local function newBuckets()
-    return {
-        Scripts = {}, LocalScripts = {}, Modules = {},
-        Remotes = {}, Values = {}, Misc = {},
-    }
+    return { Scripts = {}, LocalScripts = {}, Modules = {}, Remotes = {}, Values = {}, Misc = {} }
 end
 
 local function scanTree(root, rootLabel, buckets, progress)
@@ -231,19 +142,16 @@ local function scanTree(root, rootLabel, buckets, progress)
                 for _, child in ipairs(children) do
                     local kind = classify(child)
                     local entry = {
-                        name      = child.Name,
-                        class     = child.ClassName,
-                        path      = getPath(child),
-                        accessor  = nil,
+                        name = child.Name,
+                        class = child.ClassName,
+                        path = getPath(child),
+                        accessor = nil,
                         rootLabel = rootLabel,
                     }
 
                     if kind == "Script" or kind == "LocalScript" or kind == "Module" then
                         entry.source, entry.srcMode = getSource(child)
-                        local bucket =
-                            kind == "LocalScript" and buckets.LocalScripts
-                            or kind == "Module" and buckets.Modules
-                            or buckets.Scripts
+                        local bucket = kind == "LocalScript" and buckets.LocalScripts or kind == "Module" and buckets.Modules or buckets.Scripts
                         table.insert(bucket, entry)
                     elseif kind == "Remote" then
                         entry.accessor = buildAccessor(child)
@@ -258,10 +166,8 @@ local function scanTree(root, rootLabel, buckets, progress)
 
                     table.insert(stack, child)
                     processed = processed + 1
-                    if processed % 150 == 0 then
-                        if progress then
-                            pcall(progress, rootLabel, processed)
-                        end
+                    if processed % 200 == 0 then
+                        if progress then pcall(progress, rootLabel, processed) end
                         task.wait()
                     end
                 end
@@ -271,13 +177,19 @@ local function scanTree(root, rootLabel, buckets, progress)
 end
 
 -- =====================================================================
--- DUMP BUILDERS  (ASCII only)
+-- DUMP BUILDERS
 -- =====================================================================
+local function pad(str, len)
+    str = tostring(str)
+    if #str >= len then return str end
+    return str .. string.rep(" ", len - #str)
+end
+
 local function buildScriptDump(list, label)
     local lines = {
         "-- ============================================",
         "-- " .. label,
-        "-- Generated: " .. os.date("%Y-%m-%d %H:%M:%S"),
+        "-- Generated: " .. getTime(),
         "-- Count: " .. #list,
         "-- ============================================",
         "",
@@ -303,7 +215,7 @@ local function buildRemoteDump(list)
     local lines = {
         "-- ============================================",
         "-- REMOTES / BINDABLES",
-        "-- Generated: " .. os.date("%Y-%m-%d %H:%M:%S"),
+        "-- Generated: " .. getTime(),
         "-- Count: " .. #list,
         "-- ============================================",
         "",
@@ -313,7 +225,7 @@ local function buildRemoteDump(list)
     }
 
     for _, e in ipairs(list) do
-        local var    = varName(e.name)
+        local var = varName(e.name)
         local access = e.accessor or "-- could not build accessor"
 
         table.insert(lines, "-- +-- " .. e.class .. " : " .. e.name)
@@ -336,7 +248,7 @@ local function buildRemoteDump(list)
             table.insert(lines, "-- |      local " .. var .. " = " .. access)
             table.insert(lines, "-- |      local result = " .. var .. ":InvokeServer(...)")
             table.insert(lines, "-- |")
-            table.insert(lines, "-- |  HANDLE (server->client, REPLACES existing):")
+            table.insert(lines, "-- |  HANDLE (server->client):")
             table.insert(lines, "-- |      " .. var .. ".OnClientInvoke = function(...)")
             table.insert(lines, "-- |          print(\"[" .. e.name .. "]\", ...)")
             table.insert(lines, "-- |          return nil")
@@ -355,7 +267,7 @@ local function buildRemoteDump(list)
             table.insert(lines, "-- |      local " .. var .. " = " .. access)
             table.insert(lines, "-- |      local result = " .. var .. ":Invoke(...)")
             table.insert(lines, "-- |")
-            table.insert(lines, "-- |  HANDLE (REPLACES existing):")
+            table.insert(lines, "-- |  HANDLE:")
             table.insert(lines, "-- |      " .. var .. ".OnInvoke = function(...)")
             table.insert(lines, "-- |          print(\"[" .. e.name .. "]\", ...)")
             table.insert(lines, "-- |          return nil")
@@ -372,16 +284,15 @@ local function buildValuesDump(list)
     local lines = {
         "-- ============================================",
         "-- VALUE INSTANCES",
-        "-- Generated: " .. os.date("%Y-%m-%d %H:%M:%S"),
+        "-- Generated: " .. getTime(),
         "-- Count: " .. #list,
         "-- ============================================",
         "",
-        string.format("%-32s | %-22s | %s", "NAME", "CLASS", "VALUE"),
+        pad("NAME", 32) .. " | " .. pad("CLASS", 22) .. " | VALUE",
         string.rep("-", 80),
     }
     for _, e in ipairs(list) do
-        table.insert(lines, string.format("%-32s | %-22s | %s",
-            e.name:sub(1, 32), e.class, (e.value or "nil"):sub(1, 80)))
+        table.insert(lines, pad(e.name:sub(1, 32), 32) .. " | " .. pad(e.class, 22) .. " | " .. (e.value or "nil"):sub(1, 80))
     end
     return table.concat(lines, "\n")
 end
@@ -393,12 +304,11 @@ local function buildMiscDump(list)
         "-- Count: " .. #list,
         "-- ============================================",
         "",
-        string.format("%-30s | %-28s | %s", "NAME", "CLASS", "PATH"),
+        pad("NAME", 30) .. " | " .. pad("CLASS", 28) .. " | PATH",
         string.rep("-", 90),
     }
     for _, e in ipairs(list) do
-        table.insert(lines, string.format("%-30s | %-28s | %s",
-            e.name:sub(1, 30), e.class, e.path))
+        table.insert(lines, pad(e.name:sub(1, 30), 30) .. " | " .. pad(e.class, 28) .. " | " .. e.path)
     end
     return table.concat(lines, "\n")
 end
@@ -406,10 +316,20 @@ end
 local function buildSummary(buckets)
     local total = 0
     for _, v in pairs(buckets) do total = total + #v end
-    local lines = {
+    
+    local decompiled, sourced, unavailable = 0, 0, 0
+    for _, list in ipairs({ buckets.Scripts, buckets.LocalScripts, buckets.Modules }) do
+        for _, e in ipairs(list) do
+            if e.srcMode == "decompile" then decompiled = decompiled + 1
+            elseif e.srcMode == "source" then sourced = sourced + 1
+            else unavailable = unavailable + 1 end
+        end
+    end
+
+    return table.concat({
         "============================================",
         "  UGC_1 - RECOMPILE SUMMARY",
-        "  " .. os.date("%Y-%m-%d %H:%M:%S"),
+        "  " .. getTime(),
         "============================================",
         "",
         "  Total instances : " .. total,
@@ -422,40 +342,31 @@ local function buildSummary(buckets)
         "  Misc            : " .. #buckets.Misc,
         "",
         "  SOURCE MODE COUNTS:",
-    }
-    local decompiled, sourced, unavailable = 0, 0, 0
-    for _, list in ipairs({ buckets.Scripts, buckets.LocalScripts, buckets.Modules }) do
-        for _, e in ipairs(list) do
-            if e.srcMode == "decompile" then decompiled = decompiled + 1
-            elseif e.srcMode == "source" then sourced = sourced + 1
-            else unavailable = unavailable + 1 end
-        end
-    end
-    table.insert(lines, "    decompile     : " .. decompiled)
-    table.insert(lines, "    Source        : " .. sourced)
-    table.insert(lines, "    unavailable   : " .. unavailable)
-    table.insert(lines, "")
-    table.insert(lines, "  FOLDER LAYOUT:")
-    table.insert(lines, "  " .. DUMP_ROOT .. "/")
-    table.insert(lines, "  +-- _SUMMARY.txt")
-    table.insert(lines, "  +-- _REMOTE_GUIDE.txt")
-    table.insert(lines, "  +-- _REMOTE_LOGGER.lua")
-    table.insert(lines, "  +-- Scripts/ServerScripts.lua")
-    table.insert(lines, "  +-- LocalScripts/LocalScripts.lua")
-    table.insert(lines, "  +-- Modules/Modules.lua")
-    table.insert(lines, "  +-- Remotes/Remotes.lua")
-    table.insert(lines, "  +-- Values/Values.lua")
-    table.insert(lines, "  +-- Misc/Misc.lua")
-    table.insert(lines, "")
-    table.insert(lines, "============================================")
-    return table.concat(lines, "\n")
+        "    decompile     : " .. decompiled,
+        "    Source        : " .. sourced,
+        "    unavailable   : " .. unavailable,
+        "",
+        "  FOLDER LAYOUT:",
+        "  " .. DUMP_ROOT .. "/",
+        "  +-- _SUMMARY.txt",
+        "  +-- _REMOTE_GUIDE.txt",
+        "  +-- _REMOTE_LOGGER.lua",
+        "  +-- Scripts/ServerScripts.lua",
+        "  +-- LocalScripts/LocalScripts.lua",
+        "  +-- Modules/Modules.lua",
+        "  +-- Remotes/Remotes.lua",
+        "  +-- Values/Values.lua",
+        "  +-- Misc/Misc.lua",
+        "",
+        "============================================",
+    }, "\n")
 end
 
 local function buildRemoteGuide(remotes)
     local lines = {
         "============================================",
         "  REMOTE USAGE GUIDE",
-        "  " .. os.date("%Y-%m-%d %H:%M:%S"),
+        "  " .. getTime(),
         "============================================",
         "",
         "This dump found " .. #remotes .. " remote/bindable instances.",
@@ -474,7 +385,6 @@ local function buildRemoteGuide(remotes)
         "  UnreliableRemoteEvent",
         "--------------------------------------------",
         "  Same API as RemoteEvent, packets may drop.",
-        "  Use for frequent, non-critical data.",
         "",
         "--------------------------------------------",
         "  RemoteFunction (client<->server, two-way)",
@@ -492,15 +402,6 @@ local function buildRemoteGuide(remotes)
         "  BindableFunction:   bf:Invoke(args) bf.OnInvoke = fn",
         "",
         "--------------------------------------------",
-        "  CLIENT-SIDE TRAFFIC LOGGING",
-        "--------------------------------------------",
-        "  _REMOTE_LOGGER.lua hooks every RemoteEvent",
-        "  OnClientEvent (additive) and every",
-        "  RemoteFunction OnClientInvoke (replaces +",
-        "  forwards). Paste into executor while the",
-        "  game runs to log all inbound traffic.",
-        "",
-        "--------------------------------------------",
         "  DISCOVERED REMOTES (" .. #remotes .. ")",
         "--------------------------------------------",
     }
@@ -515,7 +416,7 @@ end
 local function buildRemoteLogger(remotes)
     local lines = {
         "-- ============================================",
-        "-- _REMOTE_LOGGER.lua -- auto-generated",
+        "-- _REMOTE_LOGGER.lua",
         "-- Paste into executor while game runs.",
         "-- ============================================",
         "",
@@ -526,7 +427,6 @@ local function buildRemoteLogger(remotes)
         "        remote.OnClientEvent:Connect(function(...)",
         "            print(tag, \"IN\", ...)",
         "        end)",
-        "        print(tag, \"hooked (OnClientEvent)\")",
         "    elseif remote:IsA(\"RemoteFunction\") then",
         "        local prev = remote.OnClientInvoke",
         "        remote.OnClientInvoke = function(...)",
@@ -537,7 +437,6 @@ local function buildRemoteLogger(remotes)
         "            end",
         "            return nil",
         "        end",
-        "        print(tag, \"hooked (OnClientInvoke)\")",
         "    end",
         "end",
         "",
@@ -559,7 +458,7 @@ local function buildRemoteLogger(remotes)
 end
 
 -- =====================================================================
--- MAIN PASS
+-- MAIN RUNNER
 -- =====================================================================
 local SUBDIRS = { "Scripts", "LocalScripts", "Modules", "Remotes", "Values", "Misc" }
 
@@ -572,79 +471,59 @@ local function runRecompile(onProgress)
     -- wipe prior files
     for _, sub in ipairs(SUBDIRS) do
         local p = DUMP_ROOT .. "/" .. sub
-        pcall(function()
-            for _, f in ipairs(listfiles(p)) do
-                if delfile then pcall(delfile, f) end
+        local ok, files = pcall(listfiles, p)
+        if ok and files then
+            for _, f in ipairs(files) do
+                pcall(delfile, f)
             end
-        end)
-    end
-    for _, f in ipairs({ "_SUMMARY.txt", "_REMOTE_GUIDE.txt", "_REMOTE_LOGGER.lua" }) do
-        local p = DUMP_ROOT .. "/" .. f
-        if isfile and delfile then
-            local ok, exists = pcall(isfile, p)
-            if ok and exists then pcall(delfile, p) end
         end
+    end
+    local rootFiles = { "_SUMMARY.txt", "_REMOTE_GUIDE.txt", "_REMOTE_LOGGER.lua" }
+    for _, f in ipairs(rootFiles) do
+        local p = DUMP_ROOT .. "/" .. f
+        pcall(delfile, p)
     end
 
     local buckets = newBuckets()
 
-    -- scan every root
     for _, r in ipairs(roots) do
         if r.svc then
             if onProgress then pcall(onProgress, r.label, 0) end
-            local ok, err = pcall(scanTree, r.svc, r.label, buckets, onProgress)
-            if not ok then
-                warn("[Recompiler] Scan failed for " .. r.label .. ": " .. tostring(err))
-            end
+            pcall(scanTree, r.svc, r.label, buckets, onProgress)
             task.wait()
         end
     end
 
-    -- sweep LocalPlayer subtree
-    pcall(function()
-        scanTree(LocalPlayer, "LocalPlayer", buckets, onProgress)
-    end)
+    pcall(scanTree, LocalPlayer, "LocalPlayer", buckets, onProgress)
 
-    -- write
-    safeWrite(DUMP_ROOT .. "/Scripts/ServerScripts.lua",
-        buildScriptDump(buckets.Scripts, "SERVER SCRIPTS"))
-    safeWrite(DUMP_ROOT .. "/LocalScripts/LocalScripts.lua",
-        buildScriptDump(buckets.LocalScripts, "LOCAL SCRIPTS"))
-    safeWrite(DUMP_ROOT .. "/Modules/Modules.lua",
-        buildScriptDump(buckets.Modules, "MODULE SCRIPTS"))
-    safeWrite(DUMP_ROOT .. "/Remotes/Remotes.lua",
-        buildRemoteDump(buckets.Remotes))
-    safeWrite(DUMP_ROOT .. "/Values/Values.lua",
-        buildValuesDump(buckets.Values))
-    safeWrite(DUMP_ROOT .. "/Misc/Misc.lua",
-        buildMiscDump(buckets.Misc))
-    safeWrite(DUMP_ROOT .. "/_SUMMARY.txt",
-        buildSummary(buckets))
-    safeWrite(DUMP_ROOT .. "/_REMOTE_GUIDE.txt",
-        buildRemoteGuide(buckets.Remotes))
-    safeWrite(DUMP_ROOT .. "/_REMOTE_LOGGER.lua",
-        buildRemoteLogger(buckets.Remotes))
+    safeWrite(DUMP_ROOT .. "/Scripts/ServerScripts.lua", buildScriptDump(buckets.Scripts, "SERVER SCRIPTS"))
+    safeWrite(DUMP_ROOT .. "/LocalScripts/LocalScripts.lua", buildScriptDump(buckets.LocalScripts, "LOCAL SCRIPTS"))
+    safeWrite(DUMP_ROOT .. "/Modules/Modules.lua", buildScriptDump(buckets.Modules, "MODULE SCRIPTS"))
+    safeWrite(DUMP_ROOT .. "/Remotes/Remotes.lua", buildRemoteDump(buckets.Remotes))
+    safeWrite(DUMP_ROOT .. "/Values/Values.lua", buildValuesDump(buckets.Values))
+    safeWrite(DUMP_ROOT .. "/Misc/Misc.lua", buildMiscDump(buckets.Misc))
+    safeWrite(DUMP_ROOT .. "/_SUMMARY.txt", buildSummary(buckets))
+    safeWrite(DUMP_ROOT .. "/_REMOTE_GUIDE.txt", buildRemoteGuide(buckets.Remotes))
+    safeWrite(DUMP_ROOT .. "/_REMOTE_LOGGER.lua", buildRemoteLogger(buckets.Remotes))
 
     return buckets
 end
 
 -- =====================================================================
--- UI  (ASCII only)
+-- UI CREATION
 -- =====================================================================
-if type(ENV._UGC1_UI) == "userdata" then
-    pcall(function() ENV._UGC1_UI:Destroy() end)
-end
-
 local ScreenGui = Instance.new("ScreenGui")
 ScreenGui.Name = "RecompilerUI"
 ScreenGui.ResetOnSpawn = false
 ScreenGui.DisplayOrder = 999
 ScreenGui.IgnoreGuiInset = true
-pcall(function() ScreenGui.Parent = game:GetService("CoreGui") end)
-if not ScreenGui.Parent then
+
+local success = pcall(function()
+    ScreenGui.Parent = game:GetService("CoreGui")
+end)
+if not success or not ScreenGui.Parent then
     ScreenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
 end
-ENV._UGC1_UI = ScreenGui
 
 local Frame = Instance.new("Frame")
 Frame.Size = UDim2.new(0, 240, 0, 190)
@@ -720,17 +599,6 @@ local RC = Instance.new("UICorner")
 RC.CornerRadius = UDim.new(0, 7)
 RC.Parent = RecompileBtn
 
-RecompileBtn.MouseEnter:Connect(function()
-    if not RecompileBtn:GetAttribute("busy") then
-        RecompileBtn.BackgroundColor3 = Color3.fromRGB(55, 150, 85)
-    end
-end)
-RecompileBtn.MouseLeave:Connect(function()
-    if not RecompileBtn:GetAttribute("busy") then
-        RecompileBtn.BackgroundColor3 = Color3.fromRGB(45, 120, 70)
-    end
-end)
-
 local CloseBtn = Instance.new("TextButton")
 CloseBtn.Size = UDim2.new(1, -20, 0, 32)
 CloseBtn.Position = UDim2.new(0, 10, 0, 156)
@@ -747,57 +615,44 @@ local CC = Instance.new("UICorner")
 CC.CornerRadius = UDim.new(0, 7)
 CC.Parent = CloseBtn
 
-CloseBtn.MouseEnter:Connect(function()
-    CloseBtn.BackgroundColor3 = Color3.fromRGB(110, 50, 65)
-end)
-CloseBtn.MouseLeave:Connect(function()
-    CloseBtn.BackgroundColor3 = Color3.fromRGB(80, 40, 50)
-end)
-
 CloseBtn.MouseButton1Click:Connect(function()
     pcall(function() ScreenGui:Destroy() end)
 end)
 
--- drag (mobile-safe)
-local dragging, dragStart, startPos = false, nil, nil
+-- Dragging logic
+local dragging = false
+local dragStart, startPos
 
 TitleBar.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1
-        or input.UserInputType == Enum.UserInputType.Touch then
-        dragging  = true
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
         dragStart = input.Position
-        startPos  = Frame.Position
+        startPos = Frame.Position
     end
 end)
 
 UserInputService.InputChanged:Connect(function(input)
-    if dragging and (
-        input.UserInputType == Enum.UserInputType.MouseMovement
-        or input.UserInputType == Enum.UserInputType.Touch
-    ) then
+    if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
         local delta = input.Position - dragStart
-        Frame.Position = UDim2.new(
-            startPos.X.Scale, startPos.X.Offset + delta.X,
-            startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        Frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
     end
 end)
 
 UserInputService.InputEnded:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1
-        or input.UserInputType == Enum.UserInputType.Touch then
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
         dragging = false
     end
 end)
 
 -- =====================================================================
--- WIRE UP
+-- RUN LOGIC
 -- =====================================================================
 local recompiling = false
 
 RecompileBtn.MouseButton1Click:Connect(function()
     if recompiling then return end
     recompiling = true
-    RecompileBtn:SetAttribute("busy", true)
+    
     RecompileBtn.Text = "Working..."
     RecompileBtn.BackgroundColor3 = Color3.fromRGB(35, 85, 50)
     StatusLabel.TextColor3 = Color3.fromRGB(200, 200, 215)
@@ -807,7 +662,7 @@ RecompileBtn.MouseButton1Click:Connect(function()
 
     local ok, err = pcall(function()
         local onProgress = function(label, count)
-            StatusLabel.Text = string.format("Scanning %s ... (%d)", label, count)
+            StatusLabel.Text = "Scanning " .. label .. " ... (" .. tostring(count) .. ")"
         end
         local buckets = runRecompile(onProgress)
 
@@ -815,12 +670,7 @@ RecompileBtn.MouseButton1Click:Connect(function()
         for _, v in pairs(buckets) do total = total + #v end
 
         StatusLabel.TextColor3 = Color3.fromRGB(80, 220, 100)
-        StatusLabel.Text = string.format(
-            "Done: %d instances\n-> %s\nRemotes: %d | Scripts: %d | Modules: %d",
-            total, DUMP_ROOT,
-            #buckets.Remotes,
-            #buckets.Scripts + #buckets.LocalScripts,
-            #buckets.Modules)
+        StatusLabel.Text = "Done: " .. total .. " instances\n-> " .. DUMP_ROOT .. "\nRemotes: " .. #buckets.Remotes .. " | Scripts: " .. (#buckets.Scripts + #buckets.LocalScripts) .. " | Modules: " .. #buckets.Modules
     end)
 
     if not ok then
@@ -828,7 +678,6 @@ RecompileBtn.MouseButton1Click:Connect(function()
         StatusLabel.Text = "ERR: " .. tostring(err):sub(1, 120)
     end
 
-    RecompileBtn:SetAttribute("busy", false)
     RecompileBtn.Text = "Recompile"
     RecompileBtn.BackgroundColor3 = Color3.fromRGB(45, 120, 70)
     recompiling = false
