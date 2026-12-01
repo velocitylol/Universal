@@ -1,787 +1,618 @@
--- UGC exploit menu
--- PlaceId: 79048085381484
--- built from remotes_manifest + admin_findings
--- Delta executor compatible
+local Players     = game:GetService("Players")
+local RS          = game:GetService("ReplicatedStorage")
+local HttpService = game:GetService("HttpService")
 
-local Players    = game:GetService("Players")
-local RS         = game:GetService("ReplicatedStorage")
+local lp = Players.LocalPlayer
 
-local lp         = Players.LocalPlayer
-local Remotes    = RS:WaitForChild("Remotes", 10)
+-- ══════════════════════════════════════════════
+--  RAYFIELD LOAD — guarded
+-- ══════════════════════════════════════════════
+local RayfieldOk, Rayfield = pcall(function()
+    return loadstring(game:HttpGet(
+        "https://sirius.menu/rayfield"
+    ))()
+end)
 
-if not Remotes then
-    warn("[menu] Remotes folder not found — aborting")
+if not RayfieldOk or not Rayfield then
+    warn("[UGC Menu] Rayfield failed to load: " .. tostring(Rayfield))
     return
 end
 
-local function R(name)
-    return Remotes:WaitForChild(name, 5)
+-- ══════════════════════════════════════════════
+--  REMOTES — guarded fetch
+-- ══════════════════════════════════════════════
+local Remotes
+do
+    local ok, res = pcall(function()
+        return RS:WaitForChild("Remotes", 10)
+    end)
+    if ok and res then
+        Remotes = res
+    else
+        warn("[UGC Menu] Remotes folder not found")
+        return
+    end
 end
 
-local Rayfield = loadstring(game:HttpGet(
-    "https://sirius.menu/rayfield"
-))()
-
-local Window = Rayfield:CreateWindow({
-    Name            = "UGC Menu",
-    LoadingTitle    = "UGC Menu",
-    LoadingSubtitle = "79048085381484",
-    ConfigurationSaving = {
-        Enabled  = true,
-        FileName = "UGCMenu",
-    },
-    Discord   = { Enabled = false },
-    KeySystem = false,
-})
+local function R(name)
+    local ok, res = pcall(function()
+        return Remotes:WaitForChild(name, 5)
+    end)
+    if ok and res then return res end
+    return nil
+end
 
 -- ══════════════════════════════════════════════
---  HELPERS
+--  FIRE / INVOKE WRAPPERS
 -- ══════════════════════════════════════════════
 local function fire(name, ...)
-    local r = R(name)
-    if r and r:IsA("RemoteEvent") then
-        r:FireServer(...)
+    local remote = R(name)
+    if not remote then
+        warn("[fire] remote not found: " .. name)
+        return
+    end
+    if not remote:IsA("RemoteEvent") then
+        warn("[fire] not a RemoteEvent: " .. name)
+        return
+    end
+    local args = {...}
+    local ok, err = pcall(function()
+        remote:FireServer(table.unpack(args))
+    end)
+    if not ok then
+        warn("[fire] " .. name .. " error: " .. tostring(err))
     end
 end
 
 local function invoke(name, ...)
-    local r = R(name)
-    if r and r:IsA("RemoteFunction") then
-        local ok, res = pcall(r.InvokeServer, r, ...)
-        if ok then return res end
+    local remote = R(name)
+    if not remote then
+        warn("[invoke] remote not found: " .. name)
+        return nil
     end
+    if not remote:IsA("RemoteFunction") then
+        warn("[invoke] not a RemoteFunction: " .. name)
+        return nil
+    end
+    local args = {...}
+    local ok, res = pcall(function()
+        return remote:InvokeServer(table.unpack(args))
+    end)
+    if ok then return res end
+    warn("[invoke] " .. name .. " error: " .. tostring(res))
+    return nil
 end
 
-local function safeNotify(title, text)
+-- ══════════════════════════════════════════════
+--  WINDOW
+-- ══════════════════════════════════════════════
+local Window
+do
+    local ok, res = pcall(function()
+        return Rayfield:CreateWindow({
+            Name            = "UGC Menu",
+            LoadingTitle    = "UGC Menu",
+            LoadingSubtitle = "79048085381484",
+            ConfigurationSaving = {
+                Enabled  = true,
+                FileName = "UGCMenu",
+            },
+            Discord   = { Enabled = false },
+            KeySystem = false,
+        })
+    end)
+    if not ok or not res then
+        warn("[UGC Menu] Window creation failed: " .. tostring(res))
+        return
+    end
+    Window = res
+end
+
+-- ══════════════════════════════════════════════
+--  NOTIFY HELPER
+-- ══════════════════════════════════════════════
+local function notify(title, text)
     pcall(function()
         Rayfield:Notify({
-            Title    = title,
-            Content  = text,
+            Title    = tostring(title),
+            Content  = tostring(text),
             Duration = 4,
         })
     end)
 end
 
 -- ══════════════════════════════════════════════
---  GETSTATE — read full server state first
+--  TAB HELPER — guarded tab creation
 -- ══════════════════════════════════════════════
-local serverState = nil
-task.spawn(function()
-    serverState = invoke("GetState")
-end)
+local function makeTab(name, icon)
+    local ok, tab = pcall(function()
+        return Window:CreateTab(name, icon)
+    end)
+    if ok and tab then return tab end
+    warn("[UGC Menu] tab creation failed: " .. name)
+    return nil
+end
+
+local function btn(tab, name, cb)
+    if not tab then return end
+    pcall(function()
+        tab:CreateButton({ Name=name, Callback=cb })
+    end)
+end
+
+local function inp(tab, name, placeholder, cb)
+    if not tab then return end
+    pcall(function()
+        tab:CreateInput({
+            Name=name,
+            PlaceholderText=placeholder,
+            RemoveTextAfterFocusLost=false,
+            Callback=cb,
+        })
+    end)
+end
+
+local function drop(tab, name, options, default, flag, cb)
+    if not tab then return end
+    pcall(function()
+        tab:CreateDropdown({
+            Name=name,
+            Options=options,
+            CurrentOption={default},
+            Flag=flag,
+            Callback=cb,
+        })
+    end)
+end
+
+local function sec(tab, name)
+    if not tab then return end
+    pcall(function() tab:CreateSection(name) end)
+end
+
+local function div(tab)
+    if not tab then return end
+    pcall(function() tab:CreateDivider() end)
+end
 
 -- ══════════════════════════════════════════════
 --  TAB: ECONOMY
---  BuyPack, OpenPack, BuyPotion, UsePotion,
---  BuyUpgrade, BuyUnlock, BuyRobux, BuyEgg
---  SpinWheel, Rebirth, BankWithdraw, SellCards
---  ClaimDaily, ClaimIndex, RedeemCode
 -- ══════════════════════════════════════════════
-local TabEco = Window:CreateTab("Economy", "coins")
+local TabEco = makeTab("Economy", "coins")
 
--- ClaimDaily — fires with no args on most games
-TabEco:CreateButton({
-    Name     = "Claim Daily Reward",
-    Callback = function()
-        fire("ClaimDaily")
-        safeNotify("ClaimDaily", "fired — check inventory")
-    end,
-})
+btn(TabEco, "Claim Daily Reward", function()
+    fire("ClaimDaily")
+    notify("ClaimDaily", "fired")
+end)
 
--- ClaimIndex — sends index 1 through 20 in loop
--- covers all index-gated rewards in one sweep
-TabEco:CreateButton({
-    Name     = "Claim All Indexes",
-    Callback = function()
+btn(TabEco, "Claim All Indexes (1–20)", function()
+    task.spawn(function()
         for i = 1, 20 do
             task.wait(0.12)
             fire("ClaimIndex", i)
         end
-        safeNotify("ClaimIndex", "swept 1–20")
-    end,
-})
+        notify("ClaimIndex", "swept 1–20")
+    end)
+end)
 
--- SpinWheel — RemoteFunction, returns result
-TabEco:CreateButton({
-    Name     = "Spin Wheel",
-    Callback = function()
-        local res = invoke("SpinWheel")
-        safeNotify("SpinWheel", "result: "..tostring(res))
-    end,
-})
+btn(TabEco, "Spin Wheel", function()
+    local res = invoke("SpinWheel")
+    notify("SpinWheel", "result: " .. tostring(res))
+end)
 
--- SpinWheel rapid — 10x with short delay
-TabEco:CreateButton({
-    Name     = "Spin Wheel x10",
-    Callback = function()
+btn(TabEco, "Spin Wheel x10", function()
+    task.spawn(function()
         for i = 1, 10 do
             task.wait(0.15)
             invoke("SpinWheel")
         end
-        safeNotify("SpinWheel", "10 spins sent")
-    end,
-})
+        notify("SpinWheel", "10 spins sent")
+    end)
+end)
 
--- BankWithdraw — tries common max-value args
-TabEco:CreateButton({
-    Name     = "Bank Withdraw (max attempt)",
-    Callback = function()
-        local res = invoke("BankWithdraw", math.huge)
-        if not res then res = invoke("BankWithdraw", 999999999) end
-        safeNotify("BankWithdraw", "result: "..tostring(res))
-    end,
-})
+btn(TabEco, "Bank Withdraw (max attempt)", function()
+    local res = invoke("BankWithdraw", math.huge)
+    if not res then res = invoke("BankWithdraw", 999999999) end
+    notify("BankWithdraw", "result: " .. tostring(res))
+end)
 
--- Rebirth — fires rebirth remote
-TabEco:CreateButton({
-    Name     = "Rebirth",
-    Callback = function()
-        local res = invoke("Rebirth")
-        safeNotify("Rebirth", "result: "..tostring(res))
-    end,
-})
+btn(TabEco, "Rebirth", function()
+    local res = invoke("Rebirth")
+    notify("Rebirth", "result: " .. tostring(res))
+end)
 
--- SellCards — invoke with "all" flag attempts
-TabEco:CreateButton({
-    Name     = "Sell All Cards",
-    Callback = function()
-        local res = invoke("SellCards", "all")
-        if not res then res = invoke("SellCards", {all=true}) end
-        safeNotify("SellCards", "result: "..tostring(res))
-    end,
-})
+btn(TabEco, "Sell All Cards", function()
+    local res = invoke("SellCards", "all")
+    if not res then res = invoke("SellCards", {all=true}) end
+    notify("SellCards", "result: " .. tostring(res))
+end)
 
--- BuyUpgrade — sweeps upgrade index 1–10
 local upgradeIndex = 1
-TabEco:CreateInput({
-    Name        = "Upgrade Index",
-    PlaceholderText = "1",
-    RemoveTextAfterFocusLost = false,
-    Callback    = function(v)
-        upgradeIndex = tonumber(v) or 1
-    end,
-})
-TabEco:CreateButton({
-    Name     = "Buy Upgrade",
-    Callback = function()
-        fire("BuyUpgrade", upgradeIndex)
-        safeNotify("BuyUpgrade", "index "..upgradeIndex)
-    end,
-})
+inp(TabEco, "Upgrade Index", "1", function(v)
+    upgradeIndex = tonumber(v) or 1
+end)
+btn(TabEco, "Buy Upgrade", function()
+    fire("BuyUpgrade", upgradeIndex)
+    notify("BuyUpgrade", "index " .. upgradeIndex)
+end)
 
--- BuyUnlock
-TabEco:CreateButton({
-    Name     = "Buy Unlock (index 1)",
-    Callback = function()
-        fire("BuyUnlock", 1)
-        safeNotify("BuyUnlock", "fired")
-    end,
-})
+btn(TabEco, "Buy Unlock (index 1)", function()
+    fire("BuyUnlock", 1)
+    notify("BuyUnlock", "fired")
+end)
 
--- RedeemCode
 local codeInput = ""
-TabEco:CreateInput({
-    Name        = "Redeem Code",
-    PlaceholderText = "enter code...",
-    RemoveTextAfterFocusLost = false,
-    Callback    = function(v) codeInput = v end,
-})
-TabEco:CreateButton({
-    Name     = "Redeem",
-    Callback = function()
-        if codeInput == "" then return end
-        local res = invoke("RedeemCode", codeInput)
-        safeNotify("RedeemCode", tostring(res))
-    end,
-})
+inp(TabEco, "Redeem Code", "enter code...", function(v)
+    codeInput = v
+end)
+btn(TabEco, "Redeem", function()
+    if codeInput == "" then
+        notify("RedeemCode", "enter a code first")
+        return
+    end
+    local res = invoke("RedeemCode", codeInput)
+    notify("RedeemCode", tostring(res))
+end)
 
 -- ══════════════════════════════════════════════
 --  TAB: CARDS
---  OpenPack, CardRevealed, CardAction,
---  GradeHeld, SwapCard, SortCards, BoosterOpened
 -- ══════════════════════════════════════════════
-local TabCards = Window:CreateTab("Cards", "layers")
+local TabCards = makeTab("Cards", "layers")
 
--- OpenPack — invoke, tries common pack ids
 local packId = "pack_1"
-TabCards:CreateInput({
-    Name        = "Pack ID",
-    PlaceholderText = "pack_1",
-    RemoveTextAfterFocusLost = false,
-    Callback    = function(v) packId = v end,
-})
-TabCards:CreateButton({
-    Name     = "Open Pack",
-    Callback = function()
-        local res = invoke("OpenPack", packId)
-        safeNotify("OpenPack", "result: "..tostring(res))
-    end,
-})
+inp(TabCards, "Pack ID", "pack_1", function(v) packId = v end)
 
--- OpenPack sweep — common pack id patterns
-TabCards:CreateButton({
-    Name     = "Open Pack Sweep (1–10)",
-    Callback = function()
+btn(TabCards, "Open Pack", function()
+    local res = invoke("OpenPack", packId)
+    notify("OpenPack", "result: " .. tostring(res))
+end)
+
+btn(TabCards, "Open Pack Sweep (1–10)", function()
+    task.spawn(function()
         for i = 1, 10 do
             task.wait(0.2)
-            invoke("OpenPack", "pack_"..i)
+            invoke("OpenPack", "pack_" .. i)
             invoke("OpenPack", i)
         end
-        safeNotify("OpenPack", "swept pack_1–10 and 1–10")
-    end,
-})
+        notify("OpenPack", "swept pack_1–10 and 1–10")
+    end)
+end)
 
--- CardRevealed — fires card reveal event
 local cardId = ""
-TabCards:CreateInput({
-    Name        = "Card ID",
-    PlaceholderText = "card id or index",
-    RemoveTextAfterFocusLost = false,
-    Callback    = function(v) cardId = v end,
-})
-TabCards:CreateButton({
-    Name     = "Fire CardRevealed",
-    Callback = function()
-        fire("CardRevealed", cardId ~= "" and cardId or 1)
-        safeNotify("CardRevealed", "fired")
-    end,
-})
+inp(TabCards, "Card ID", "card id or index", function(v) cardId = v end)
 
--- CardAction — invoke with common action types
-local cardActions = {"sell","grade","lock","unlock","favourite","delete"}
+btn(TabCards, "Fire CardRevealed", function()
+    fire("CardRevealed", cardId ~= "" and cardId or 1)
+    notify("CardRevealed", "fired")
+end)
+
 local selectedCardAction = "sell"
-TabCards:CreateDropdown({
-    Name          = "Card Action",
-    Options       = cardActions,
-    CurrentOption = {"sell"},
-    Flag          = "CardActionDrop",
-    Callback      = function(v) selectedCardAction = v[1] or "sell" end,
-})
-TabCards:CreateButton({
-    Name     = "Execute Card Action",
-    Callback = function()
-        local res = invoke("CardAction", selectedCardAction, cardId ~= "" and cardId or 1)
-        safeNotify("CardAction", tostring(res))
-    end,
-})
+drop(TabCards, "Card Action",
+    {"sell","grade","lock","unlock","favourite","delete"},
+    "sell", "CardActionDrop",
+    function(v) selectedCardAction = v[1] or "sell" end
+)
+btn(TabCards, "Execute Card Action", function()
+    local res = invoke("CardAction",
+        selectedCardAction,
+        cardId ~= "" and cardId or 1
+    )
+    notify("CardAction", tostring(res))
+end)
 
--- GradeHeld — invoke grade on held card
-TabCards:CreateButton({
-    Name     = "Grade Held Card",
-    Callback = function()
-        local res = invoke("GradeHeld", cardId ~= "" and cardId or 1)
-        safeNotify("GradeHeld", tostring(res))
-    end,
-})
+btn(TabCards, "Grade Held Card", function()
+    local res = invoke("GradeHeld", cardId ~= "" and cardId or 1)
+    notify("GradeHeld", tostring(res))
+end)
 
--- SwapCard
-TabCards:CreateButton({
-    Name     = "Swap Card (slot 1→2)",
-    Callback = function()
-        fire("SwapCard", 1, 2)
-        safeNotify("SwapCard", "fired 1→2")
-    end,
-})
+btn(TabCards, "Swap Card (slot 1→2)", function()
+    fire("SwapCard", 1, 2)
+    notify("SwapCard", "fired 1→2")
+end)
 
--- SortCards
-local sortModes = {"value","name","grade","rarity","newest","oldest"}
 local selectedSort = "value"
-TabCards:CreateDropdown({
-    Name          = "Sort Mode",
-    Options       = sortModes,
-    CurrentOption = {"value"},
-    Flag          = "SortDrop",
-    Callback      = function(v) selectedSort = v[1] or "value" end,
-})
-TabCards:CreateButton({
-    Name     = "Sort Cards",
-    Callback = function()
-        fire("SortCards", selectedSort)
-        safeNotify("SortCards", selectedSort)
-    end,
-})
+drop(TabCards, "Sort Mode",
+    {"value","name","grade","rarity","newest","oldest"},
+    "value", "SortDrop",
+    function(v) selectedSort = v[1] or "value" end
+)
+btn(TabCards, "Sort Cards", function()
+    fire("SortCards", selectedSort)
+    notify("SortCards", selectedSort)
+end)
 
--- BoosterOpened
-TabCards:CreateButton({
-    Name     = "Fire BoosterOpened",
-    Callback = function()
-        fire("BoosterOpened", 1)
-        safeNotify("BoosterOpened", "fired")
-    end,
-})
+btn(TabCards, "Fire BoosterOpened", function()
+    fire("BoosterOpened", 1)
+    notify("BoosterOpened", "fired")
+end)
 
 -- ══════════════════════════════════════════════
---  TAB: PETS & EGGS
---  PetAction, BuyEgg, EggHatched
+--  TAB: PETS
 -- ══════════════════════════════════════════════
-local TabPets = Window:CreateTab("Pets", "paw-print")
+local TabPets = makeTab("Pets", "star")
 
-local petActions = {"equip","unequip","fuse","sell","lock","delete"}
-local selectedPetAction = "equip"
 local petId = ""
+inp(TabPets, "Pet / Egg ID", "id or leave blank", function(v) petId = v end)
 
-TabPets:CreateInput({
-    Name        = "Pet / Egg ID",
-    PlaceholderText = "id or leave blank for 1",
-    RemoveTextAfterFocusLost = false,
-    Callback    = function(v) petId = v end,
-})
+local selectedPetAction = "equip"
+drop(TabPets, "Pet Action",
+    {"equip","unequip","fuse","sell","lock","delete"},
+    "equip", "PetActionDrop",
+    function(v) selectedPetAction = v[1] or "equip" end
+)
+btn(TabPets, "Execute Pet Action", function()
+    fire("PetAction", selectedPetAction, petId ~= "" and petId or 1)
+    notify("PetAction", selectedPetAction)
+end)
 
-TabPets:CreateDropdown({
-    Name          = "Pet Action",
-    Options       = petActions,
-    CurrentOption = {"equip"},
-    Flag          = "PetActionDrop",
-    Callback      = function(v) selectedPetAction = v[1] or "equip" end,
-})
-
-TabPets:CreateButton({
-    Name     = "Execute Pet Action",
-    Callback = function()
-        fire("PetAction", selectedPetAction, petId ~= "" and petId or 1)
-        safeNotify("PetAction", selectedPetAction)
-    end,
-})
-
--- BuyEgg — invoke
 local eggId = ""
-TabPets:CreateInput({
-    Name        = "Egg ID",
-    PlaceholderText = "egg_1 or index",
-    RemoveTextAfterFocusLost = false,
-    Callback    = function(v) eggId = v end,
-})
-TabPets:CreateButton({
-    Name     = "Buy Egg",
-    Callback = function()
-        local res = invoke("BuyEgg", eggId ~= "" and eggId or 1)
-        safeNotify("BuyEgg", tostring(res))
-    end,
-})
+inp(TabPets, "Egg ID", "egg_1 or index", function(v) eggId = v end)
 
--- EggHatched — fires hatch event
-TabPets:CreateButton({
-    Name     = "Fire EggHatched",
-    Callback = function()
-        fire("EggHatched", eggId ~= "" and eggId or 1)
-        safeNotify("EggHatched", "fired")
-    end,
-})
+btn(TabPets, "Buy Egg", function()
+    local res = invoke("BuyEgg", eggId ~= "" and eggId or 1)
+    notify("BuyEgg", tostring(res))
+end)
+
+btn(TabPets, "Fire EggHatched", function()
+    fire("EggHatched", eggId ~= "" and eggId or 1)
+    notify("EggHatched", "fired")
+end)
 
 -- ══════════════════════════════════════════════
 --  TAB: WORLD
---  GoPlot, GoHub, GoTo, RefillStock,
---  WeatherMachine, WeatherStarted,
---  MerchantArrived, NullityBuy
 -- ══════════════════════════════════════════════
-local TabWorld = Window:CreateTab("World", "map")
+local TabWorld = makeTab("World", "map")
 
-TabWorld:CreateButton({
-    Name     = "Go Hub",
-    Callback = function()
-        fire("GoHub")
-        safeNotify("GoHub", "fired")
-    end,
-})
+btn(TabWorld, "Go Hub", function()
+    fire("GoHub")
+    notify("GoHub", "fired")
+end)
 
 local plotId = ""
-TabWorld:CreateInput({
-    Name        = "Plot ID",
-    PlaceholderText = "plot id or index",
-    RemoveTextAfterFocusLost = false,
-    Callback    = function(v) plotId = v end,
-})
-TabWorld:CreateButton({
-    Name     = "Go To Plot",
-    Callback = function()
-        fire("GoPlot", plotId ~= "" and plotId or 1)
-        safeNotify("GoPlot", "fired")
-    end,
-})
+inp(TabWorld, "Plot ID", "plot id or index", function(v) plotId = v end)
+btn(TabWorld, "Go To Plot", function()
+    fire("GoPlot", plotId ~= "" and plotId or 1)
+    notify("GoPlot", "fired")
+end)
 
 local gotoTarget = ""
-TabWorld:CreateInput({
-    Name        = "GoTo Target",
-    PlaceholderText = "location name or id",
-    RemoveTextAfterFocusLost = false,
-    Callback    = function(v) gotoTarget = v end,
-})
-TabWorld:CreateButton({
-    Name     = "Go To Location",
-    Callback = function()
-        fire("GoTo", gotoTarget ~= "" and gotoTarget or "hub")
-        safeNotify("GoTo", gotoTarget)
-    end,
-})
+inp(TabWorld, "GoTo Target", "location name or id", function(v) gotoTarget = v end)
+btn(TabWorld, "Go To Location", function()
+    fire("GoTo", gotoTarget ~= "" and gotoTarget or "hub")
+    notify("GoTo", gotoTarget)
+end)
 
--- RefillStock — attempts to trigger a stock refill
-TabWorld:CreateButton({
-    Name     = "Refill Stock",
-    Callback = function()
-        fire("RefillStock")
-        safeNotify("RefillStock", "fired")
-    end,
-})
+btn(TabWorld, "Refill Stock", function()
+    fire("RefillStock")
+    notify("RefillStock", "fired")
+end)
 
--- WeatherMachine — trigger weather cycle
-local weatherTypes = {"rain","storm","sun","snow","fog","wind"}
 local selectedWeather = "rain"
-TabWorld:CreateDropdown({
-    Name          = "Weather Type",
-    Options       = weatherTypes,
-    CurrentOption = {"rain"},
-    Flag          = "WeatherDrop",
-    Callback      = function(v) selectedWeather = v[1] or "rain" end,
-})
-TabWorld:CreateButton({
-    Name     = "Trigger Weather Machine",
-    Callback = function()
-        fire("WeatherMachine", selectedWeather)
-        fire("WeatherStarted", selectedWeather)
-        safeNotify("Weather", selectedWeather.." triggered")
-    end,
-})
+drop(TabWorld, "Weather Type",
+    {"rain","storm","sun","snow","fog","wind"},
+    "rain", "WeatherDrop",
+    function(v) selectedWeather = v[1] or "rain" end
+)
+btn(TabWorld, "Trigger Weather Machine", function()
+    fire("WeatherMachine", selectedWeather)
+    fire("WeatherStarted", selectedWeather)
+    notify("Weather", selectedWeather .. " triggered")
+end)
 
--- MerchantArrived — spoof merchant event
-TabWorld:CreateButton({
-    Name     = "Spoof Merchant Arrived",
-    Callback = function()
-        fire("MerchantArrived")
-        safeNotify("MerchantArrived", "fired")
-    end,
-})
+btn(TabWorld, "Spoof Merchant Arrived", function()
+    fire("MerchantArrived")
+    notify("MerchantArrived", "fired")
+end)
 
--- NullityBuy
 local nullityId = ""
-TabWorld:CreateInput({
-    Name        = "Nullity Item ID",
-    PlaceholderText = "item id",
-    RemoveTextAfterFocusLost = false,
-    Callback    = function(v) nullityId = v end,
-})
-TabWorld:CreateButton({
-    Name     = "Nullity Buy",
-    Callback = function()
-        fire("NullityBuy", nullityId ~= "" and nullityId or 1)
-        safeNotify("NullityBuy", "fired")
-    end,
-})
+inp(TabWorld, "Nullity Item ID", "item id", function(v) nullityId = v end)
+btn(TabWorld, "Nullity Buy", function()
+    fire("NullityBuy", nullityId ~= "" and nullityId or 1)
+    notify("NullityBuy", "fired")
+end)
 
 -- ══════════════════════════════════════════════
 --  TAB: SOCIAL
---  GiftCard, GiftOffer, GiftReply,
---  BestPull, Notify, CheckGroup
 -- ══════════════════════════════════════════════
-local TabSocial = Window:CreateTab("Social", "users")
+local TabSocial = makeTab("Social", "users")
 
--- GetState dump — read server state into output
-TabSocial:CreateButton({
-    Name     = "Dump Server State",
-    Callback = function()
-        local res = invoke("GetState")
-        if res then
-            serverState = res
-            -- print to console for inspection
-            print("[GetState dump]")
-            print(game:GetService("HttpService"):JSONEncode(res))
-            safeNotify("GetState", "dumped to console")
-        else
-            safeNotify("GetState", "returned nil")
-        end
-    end,
-})
+btn(TabSocial, "Dump Server State", function()
+    local res = invoke("GetState")
+    if res then
+        local ok, encoded = pcall(function()
+            return HttpService:JSONEncode(res)
+        end)
+        print("[GetState]", ok and encoded or tostring(res))
+        notify("GetState", "dumped to console")
+    else
+        notify("GetState", "returned nil")
+    end
+end)
 
--- CheckGroup — returns group membership data
-TabSocial:CreateButton({
-    Name     = "Check Group Membership",
-    Callback = function()
-        fire("CheckGroup", lp.UserId)
-        safeNotify("CheckGroup", "fired with own UserId")
-    end,
-})
+btn(TabSocial, "Check Group Membership", function()
+    fire("CheckGroup", lp.UserId)
+    notify("CheckGroup", "fired with own UserId")
+end)
 
--- GiftOffer — send gift offer to player
 local giftTarget = ""
-TabSocial:CreateInput({
-    Name        = "Gift Target (name)",
-    PlaceholderText = "player name",
-    RemoveTextAfterFocusLost = false,
-    Callback    = function(v) giftTarget = v end,
-})
 local giftItemId = ""
-TabSocial:CreateInput({
-    Name        = "Gift Item ID",
-    PlaceholderText = "item id or card id",
-    RemoveTextAfterFocusLost = false,
-    Callback    = function(v) giftItemId = v end,
-})
-TabSocial:CreateButton({
-    Name     = "Send Gift Offer",
-    Callback = function()
-        local tp = Players:FindFirstChild(giftTarget)
-        if not tp then
-            safeNotify("GiftOffer", "player not found")
-            return
-        end
-        fire("GiftOffer", tp.UserId, giftItemId ~= "" and giftItemId or 1)
-        safeNotify("GiftOffer", "sent to "..giftTarget)
-    end,
-})
+inp(TabSocial, "Gift Target (name)", "player name", function(v) giftTarget = v end)
+inp(TabSocial, "Gift Item ID", "item id or card id", function(v) giftItemId = v end)
 
--- GiftReply — accept/decline spoofing
-local replyTypes = {"accept","decline"}
+btn(TabSocial, "Send Gift Offer", function()
+    if giftTarget == "" then
+        notify("GiftOffer", "enter target name first")
+        return
+    end
+    local tp = Players:FindFirstChild(giftTarget)
+    if not tp then
+        notify("GiftOffer", "player not found in server")
+        return
+    end
+    fire("GiftOffer", tp.UserId, giftItemId ~= "" and giftItemId or 1)
+    notify("GiftOffer", "sent to " .. giftTarget)
+end)
+
 local selectedReply = "accept"
-TabSocial:CreateDropdown({
-    Name          = "Gift Reply",
-    Options       = replyTypes,
-    CurrentOption = {"accept"},
-    Flag          = "GiftReplyDrop",
-    Callback      = function(v) selectedReply = v[1] or "accept" end,
-})
-TabSocial:CreateButton({
-    Name     = "Fire Gift Reply",
-    Callback = function()
-        fire("GiftReply", selectedReply, giftItemId ~= "" and giftItemId or 1)
-        safeNotify("GiftReply", selectedReply)
-    end,
-})
+drop(TabSocial, "Gift Reply",
+    {"accept","decline"},
+    "accept", "GiftReplyDrop",
+    function(v) selectedReply = v[1] or "accept" end
+)
+btn(TabSocial, "Fire Gift Reply", function()
+    fire("GiftReply", selectedReply, giftItemId ~= "" and giftItemId or 1)
+    notify("GiftReply", selectedReply)
+end)
 
--- BestPull — fires best pull broadcast
-TabSocial:CreateButton({
-    Name     = "Broadcast Best Pull",
-    Callback = function()
-        fire("BestPull", giftItemId ~= "" and giftItemId or "rare_card_1")
-        safeNotify("BestPull", "fired")
-    end,
-})
+btn(TabSocial, "Broadcast Best Pull", function()
+    fire("BestPull", giftItemId ~= "" and giftItemId or "rare_card_1")
+    notify("BestPull", "fired")
+end)
 
 -- ══════════════════════════════════════════════
---  TAB: SETTINGS
---  SetSetting, TutorialStep, VipUnlocked,
---  Collected, StateChanged
+--  TAB: GAME SETTINGS
 -- ══════════════════════════════════════════════
-local TabSettings = Window:CreateTab("Settings", "settings")
+local TabSettings = makeTab("Settings", "settings")
 
--- SetSetting — key/value fire
 local settingKey = ""
 local settingVal = ""
-TabSettings:CreateInput({
-    Name        = "Setting Key",
-    PlaceholderText = "e.g. music, sfx, quality",
-    RemoveTextAfterFocusLost = false,
-    Callback    = function(v) settingKey = v end,
-})
-TabSettings:CreateInput({
-    Name        = "Setting Value",
-    PlaceholderText = "true / false / number",
-    RemoveTextAfterFocusLost = false,
-    Callback    = function(v) settingVal = v end,
-})
-TabSettings:CreateButton({
-    Name     = "Set Setting",
-    Callback = function()
-        if settingKey == "" then return end
-        local val = settingVal
-        if val == "true"  then val = true  end
-        if val == "false" then val = false end
-        local num = tonumber(val)
-        if num then val = num end
-        fire("SetSetting", settingKey, val)
-        safeNotify("SetSetting", settingKey.." = "..tostring(val))
-    end,
-})
+inp(TabSettings, "Setting Key", "e.g. music, sfx, quality", function(v) settingKey = v end)
+inp(TabSettings, "Setting Value", "true / false / number",  function(v) settingVal = v end)
+btn(TabSettings, "Set Setting", function()
+    if settingKey == "" then
+        notify("SetSetting", "enter a key first")
+        return
+    end
+    local val = settingVal
+    if val == "true"  then val = true  end
+    if val == "false" then val = false end
+    local num = tonumber(val)
+    if num then val = num end
+    fire("SetSetting", settingKey, val)
+    notify("SetSetting", settingKey .. " = " .. tostring(val))
+end)
 
--- TutorialStep — skip tutorial steps
-TabSettings:CreateButton({
-    Name     = "Skip Tutorial (steps 1–10)",
-    Callback = function()
+btn(TabSettings, "Skip Tutorial (steps 1–10)", function()
+    task.spawn(function()
         for i = 1, 10 do
             task.wait(0.1)
             fire("TutorialStep", i)
         end
-        safeNotify("TutorialStep", "steps 1–10 fired")
-    end,
-})
+        notify("TutorialStep", "steps 1–10 fired")
+    end)
+end)
 
--- VipUnlocked — spoof VIP unlock event
-TabSettings:CreateButton({
-    Name     = "Spoof VIP Unlocked",
-    Callback = function()
-        fire("VipUnlocked", lp.UserId)
-        safeNotify("VipUnlocked", "fired")
-    end,
-})
+btn(TabSettings, "Spoof VIP Unlocked", function()
+    fire("VipUnlocked", lp.UserId)
+    notify("VipUnlocked", "fired")
+end)
 
--- Collected — spoof item collection
 local collectId = ""
-TabSettings:CreateInput({
-    Name        = "Collect Item ID",
-    PlaceholderText = "item / coin / gem id",
-    RemoveTextAfterFocusLost = false,
-    Callback    = function(v) collectId = v end,
-})
-TabSettings:CreateButton({
-    Name     = "Fire Collected",
-    Callback = function()
-        fire("Collected", collectId ~= "" and collectId or 1)
-        safeNotify("Collected", "fired")
-    end,
-})
+inp(TabSettings, "Collect Item ID", "item / coin / gem id", function(v) collectId = v end)
+btn(TabSettings, "Fire Collected", function()
+    fire("Collected", collectId ~= "" and collectId or 1)
+    notify("Collected", "fired")
+end)
 
--- StateChanged — spoof a state change
 local stateKey = ""
 local stateVal = ""
-TabSettings:CreateInput({
-    Name        = "State Key",
-    PlaceholderText = "e.g. coins, gems, level",
-    RemoveTextAfterFocusLost = false,
-    Callback    = function(v) stateKey = v end,
-})
-TabSettings:CreateInput({
-    Name        = "State Value",
-    PlaceholderText = "value",
-    RemoveTextAfterFocusLost = false,
-    Callback    = function(v) stateVal = v end,
-})
-TabSettings:CreateButton({
-    Name     = "Fire StateChanged",
-    Callback = function()
-        if stateKey == "" then return end
-        local val = tonumber(stateVal) or stateVal
-        fire("StateChanged", stateKey, val)
-        safeNotify("StateChanged", stateKey.."="..tostring(val))
-    end,
-})
+inp(TabSettings, "State Key", "e.g. coins, gems, level", function(v) stateKey = v end)
+inp(TabSettings, "State Value", "value", function(v) stateVal = v end)
+btn(TabSettings, "Fire StateChanged", function()
+    if stateKey == "" then
+        notify("StateChanged", "enter a key first")
+        return
+    end
+    local val = tonumber(stateVal) or stateVal
+    fire("StateChanged", stateKey, val)
+    notify("StateChanged", stateKey .. " = " .. tostring(val))
+end)
 
 -- ══════════════════════════════════════════════
 --  TAB: ADMIN
---  AdminAction [RemoteFunction] — CONFIRMED
---  AdminAnnounce [RemoteEvent]
---  AdminPanel ModuleScript detected
 -- ══════════════════════════════════════════════
-local TabAdmin = Window:CreateTab("Admin ⚠", "shield")
+local TabAdmin = makeTab("Admin ⚠", "shield")
 
-TabAdmin:CreateSection("AdminAction — RemoteFunction (confirmed surface)")
+sec(TabAdmin, "AdminAction — RemoteFunction (confirmed surface)")
 
--- GetState first to check if admin flag is set
-TabAdmin:CreateButton({
-    Name     = "Check Admin Flag in State",
-    Callback = function()
-        local res = invoke("GetState")
-        if type(res) == "table" then
-            local flag = res.admin or res.isAdmin or res.rank or res.role
-            safeNotify("Admin Flag", "value: "..tostring(flag))
-            print("[AdminFlag]", flag)
-        else
-            safeNotify("Admin Flag", "state: "..tostring(res))
-        end
-    end,
-})
+btn(TabAdmin, "Check Admin Flag in State", function()
+    local res = invoke("GetState")
+    if type(res) == "table" then
+        local flag = res.admin or res.isAdmin
+                  or res.rank  or res.role or "not found"
+        notify("Admin Flag", "value: " .. tostring(flag))
+        print("[AdminFlag]", flag)
+    else
+        notify("Admin Flag", "state: " .. tostring(res))
+    end
+end)
 
--- AdminAction — sweep common action types
--- server-side will reject unauthorised calls
--- but response type reveals validation shape
 local adminActions = {
     "announce","kick","ban","teleport","give","setrank",
     "god","speed","fly","shutdown","clear","respawn",
     "getplayers","getlogs","getstate","promote","demote",
 }
 local selectedAdminAction = "announce"
-TabAdmin:CreateDropdown({
-    Name          = "Admin Action Type",
-    Options       = adminActions,
-    CurrentOption = {"announce"},
-    Flag          = "AdminActionDrop",
-    Callback      = function(v) selectedAdminAction = v[1] or "announce" end,
-})
+drop(TabAdmin, "Admin Action Type",
+    adminActions, "announce", "AdminActionDrop",
+    function(v) selectedAdminAction = v[1] or "announce" end
+)
 
 local adminTarget = ""
-TabAdmin:CreateInput({
-    Name        = "Target (player name or id)",
-    PlaceholderText = "player / all / server",
-    RemoveTextAfterFocusLost = false,
-    Callback    = function(v) adminTarget = v end,
-})
+local adminArg    = ""
+inp(TabAdmin, "Target (player name or id)", "player / all / server",
+    function(v) adminTarget = v end)
+inp(TabAdmin, "Extra Arg", "value / message / rank",
+    function(v) adminArg = v end)
 
-local adminArg = ""
-TabAdmin:CreateInput({
-    Name        = "Extra Arg",
-    PlaceholderText = "value / message / rank",
-    RemoveTextAfterFocusLost = false,
-    Callback    = function(v) adminArg = v end,
-})
+btn(TabAdmin, "Invoke AdminAction (no-auth probe)", function()
+    local target = adminTarget ~= "" and adminTarget or lp.Name
+    local arg    = adminArg    ~= "" and adminArg    or nil
+    local res    = invoke("AdminAction", selectedAdminAction, target, arg)
+    notify("AdminAction", "result: " .. tostring(res))
+    print("[AdminAction]", selectedAdminAction, target, arg, "→", res)
+end)
 
--- invoke AdminAction with no-auth attempt
--- tests if server validates caller rank
-TabAdmin:CreateButton({
-    Name     = "Invoke AdminAction (no-auth probe)",
-    Callback = function()
-        local target = adminTarget ~= "" and adminTarget or lp.Name
-        local arg    = adminArg    ~= "" and adminArg    or nil
-        local res    = invoke("AdminAction", selectedAdminAction, target, arg)
-        safeNotify("AdminAction", "result: "..tostring(res))
-        print("[AdminAction]", selectedAdminAction, target, arg, "→", res)
-    end,
-})
+btn(TabAdmin, "Invoke AdminAction (userId variant)", function()
+    local res = invoke("AdminAction",
+        selectedAdminAction,
+        lp.UserId,
+        adminArg ~= "" and adminArg or nil
+    )
+    notify("AdminAction userId", tostring(res))
+    print("[AdminAction userId]", res)
+end)
 
--- invoke with userId instead of name
--- some systems accept userId, bypass name check
-TabAdmin:CreateButton({
-    Name     = "Invoke AdminAction (userId variant)",
-    Callback = function()
-        local res = invoke("AdminAction",
-            selectedAdminAction,
-            lp.UserId,
-            adminArg ~= "" and adminArg or nil
-        )
-        safeNotify("AdminAction userId", tostring(res))
-        print("[AdminAction userId]", res)
-    end,
-})
+btn(TabAdmin, "Sweep All AdminAction Types", function()
+    task.spawn(function()
+        for _, action in ipairs(adminActions) do
+            task.wait(0.2)
+            local res = invoke("AdminAction", action, lp.Name)
+            print(("[AdminAction sweep] %s → %s"):format(
+                action, tostring(res)
+            ))
+        end
+        notify("AdminAction Sweep", "done — check console")
+    end)
+end)
 
--- sweep all action types, log every response
--- reveals which actions are gated vs open
-TabAdmin:CreateButton({
-    Name     = "Sweep All AdminAction Types",
-    Callback = function()
-        task.spawn(function()
-            for _, action in ipairs(adminActions) do
-                task.wait(0.2)
-                local res = invoke("AdminAction", action, lp.Name)
-                print(("[AdminAction sweep] %s → %s"):format(action, tostring(res)))
-            end
-            safeNotify("AdminAction Sweep", "done — check console")
-        end)
-    end,
-})
-
-TabAdmin:CreateDivider()
-TabAdmin:CreateSection("AdminAnnounce — RemoteEvent")
+div(TabAdmin)
+sec(TabAdmin, "AdminAnnounce — RemoteEvent")
 
 local announceMsg = ""
-TabAdmin:CreateInput({
-    Name        = "Announce Message",
-    PlaceholderText = "message text",
-    RemoveTextAfterFocusLost = false,
-    Callback    = function(v) announceMsg = v end,
-})
-TabAdmin:CreateButton({
-    Name     = "Fire AdminAnnounce",
-    Callback = function()
-        fire("AdminAnnounce", announceMsg ~= "" and announceMsg or "test")
-        safeNotify("AdminAnnounce", "fired")
-    end,
-})
+inp(TabAdmin, "Announce Message", "message text",
+    function(v) announceMsg = v end)
 
--- AdminAnnounce with common payload shapes
-TabAdmin:CreateButton({
-    Name     = "AdminAnnounce (table payload)",
-    Callback = function()
-        fire("AdminAnnounce", {
-            message  = announceMsg ~= "" and announceMsg or "test",
-            sender   = lp.Name,
-            userId   = lp.UserId,
-        })
-        safeNotify("AdminAnnounce", "table payload fired")
-    end,
-})
+btn(TabAdmin, "Fire AdminAnnounce", function()
+    fire("AdminAnnounce", announceMsg ~= "" and announceMsg or "test")
+    notify("AdminAnnounce", "fired")
+end)
+
+btn(TabAdmin, "AdminAnnounce (table payload)", function()
+    fire("AdminAnnounce", {
+        message = announceMsg ~= "" and announceMsg or "test",
+        sender  = lp.Name,
+        userId  = lp.UserId,
+    })
+    notify("AdminAnnounce", "table payload fired")
+end)
