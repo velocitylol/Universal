@@ -1,47 +1,71 @@
--- wait for full game load before anything touches services
-if not game:IsLoaded() then
-    game.Loaded:Wait()
+--!nocheck
+-- UGC Menu — Delta/LuaU correct boot
+
+-- ══════════════════════════════════════════════
+--  DELTA HTTP COMPAT
+-- ══════════════════════════════════════════════
+local function httpGet(url)
+    -- Delta exposes http.get or request(), not game:HttpGet
+    if http and http.get then
+        local res = http.get(url)
+        return res
+    elseif request then
+        local res = request({ Url=url, Method="GET" })
+        return res and res.Body
+    elseif syn and syn.request then
+        local res = syn.request({ Url=url, Method="GET" })
+        return res and res.Body
+    end
+    -- fallback — some Delta builds still expose this
+    local ok, res = pcall(function()
+        return game:HttpGet(url)
+    end)
+    return ok and res or nil
 end
 
--- wait for LocalPlayer to exist
+-- ══════════════════════════════════════════════
+--  READINESS — executor injects mid-session
+--  game.Loaded already fired, don't Wait on it
+-- ══════════════════════════════════════════════
 local Players = game:GetService("Players")
-local lp = Players.LocalPlayer
-    or Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
-    and Players.LocalPlayer
+local RS      = game:GetService("ReplicatedStorage")
+local HS      = game:GetService("HttpService")
 
+local lp = Players.LocalPlayer
 if not lp then
-    warn("[UGC Menu] LocalPlayer is nil — aborting")
+    Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+    lp = Players.LocalPlayer
+end
+if not lp then
+    warn("[UGC] LocalPlayer nil — abort")
     return
 end
 
-local RS          = game:GetService("ReplicatedStorage")
-local HttpService = game:GetService("HttpService")
-
 -- ══════════════════════════════════════════════
---  RAYFIELD LOAD — fully guarded
+--  RAYFIELD
 -- ══════════════════════════════════════════════
 local Rayfield
 do
-    local src, fetchErr = nil, nil
-    local fetchOk = pcall(function()
-        src = game:HttpGet("https://sirius.menu/rayfield")
-    end)
-    if not fetchOk or not src then
-        warn("[UGC Menu] HttpGet failed — enable HTTP in executor settings")
+    local src = httpGet("https://sirius.menu/rayfield")
+    if not src or src == "" then
+        warn("[UGC] HTTP fetch failed — check Delta HTTP toggle")
         return
     end
-
-    local loadOk, loadErr = pcall(function()
-        Rayfield = loadstring(src)()
-    end)
-    if not loadOk or not Rayfield then
-        warn("[UGC Menu] Rayfield loadstring failed: " .. tostring(loadErr))
+    local ok, res = pcall(loadstring, src)
+    if not ok or not res then
+        warn("[UGC] loadstring failed: " .. tostring(res))
         return
     end
+    local ok2, res2 = pcall(res)
+    if not ok2 or not res2 then
+        warn("[UGC] Rayfield exec failed: " .. tostring(res2))
+        return
+    end
+    Rayfield = res2
 end
 
 -- ══════════════════════════════════════════════
---  REMOTES — guarded fetch
+--  REMOTES
 -- ══════════════════════════════════════════════
 local Remotes
 do
@@ -51,7 +75,7 @@ do
     if ok and res then
         Remotes = res
     else
-        warn("[UGC Menu] Remotes folder not found — aborting")
+        warn("[UGC] Remotes not found — abort")
         return
     end
 end
@@ -60,49 +84,24 @@ local function R(name)
     local ok, res = pcall(function()
         return Remotes:WaitForChild(name, 5)
     end)
-    if ok and res then return res end
-    return nil
+    return (ok and res) or nil
 end
 
--- ══════════════════════════════════════════════
---  FIRE / INVOKE WRAPPERS
--- ══════════════════════════════════════════════
 local function fire(name, ...)
-    local remote = R(name)
-    if not remote then
-        warn("[fire] remote not found: " .. name)
-        return
-    end
-    if not remote:IsA("RemoteEvent") then
-        warn("[fire] not a RemoteEvent: " .. name)
-        return
-    end
-    local args = {...}
-    local ok, err = pcall(function()
-        remote:FireServer(table.unpack(args))
-    end)
-    if not ok then
-        warn("[fire] " .. name .. " error: " .. tostring(err))
-    end
+    local r = R(name)
+    if not r or not r:IsA("RemoteEvent") then return end
+    local a = {...}
+    pcall(function() r:FireServer(table.unpack(a)) end)
 end
 
 local function invoke(name, ...)
-    local remote = R(name)
-    if not remote then
-        warn("[invoke] remote not found: " .. name)
-        return nil
-    end
-    if not remote:IsA("RemoteFunction") then
-        warn("[invoke] not a RemoteFunction: " .. name)
-        return nil
-    end
-    local args = {...}
+    local r = R(name)
+    if not r or not r:IsA("RemoteFunction") then return nil end
+    local a = {...}
     local ok, res = pcall(function()
-        return remote:InvokeServer(table.unpack(args))
+        return r:InvokeServer(table.unpack(a))
     end)
-    if ok then return res end
-    warn("[invoke] " .. name .. " error: " .. tostring(res))
-    return nil
+    return ok and res or nil
 end
 
 -- ══════════════════════════════════════════════
@@ -124,14 +123,14 @@ do
         })
     end)
     if not ok or not res then
-        warn("[UGC Menu] Window creation failed: " .. tostring(res))
+        warn("[UGC] Window failed: " .. tostring(res))
         return
     end
     Window = res
 end
 
 -- ══════════════════════════════════════════════
---  HELPERS
+--  WIDGET HELPERS
 -- ══════════════════════════════════════════════
 local function notify(title, text)
     pcall(function()
@@ -143,6 +142,13 @@ local function notify(title, text)
     end)
 end
 
+local function makeTab(name, icon)
+    local ok, t = pcall(function()
+        return Window:CreateTab(name, icon)
+    end)
+    return (ok and t) or nil
+end
+
 local function btn(tab, name, cb)
     if not tab then return end
     pcall(function()
@@ -150,26 +156,24 @@ local function btn(tab, name, cb)
     end)
 end
 
-local function inp(tab, name, placeholder, cb)
+local function inp(tab, name, ph, cb)
     if not tab then return end
     pcall(function()
         tab:CreateInput({
             Name=name,
-            PlaceholderText=placeholder,
+            PlaceholderText=ph,
             RemoveTextAfterFocusLost=false,
             Callback=cb,
         })
     end)
 end
 
-local function drop(tab, name, options, default, flag, cb)
+local function drop(tab, name, opts, def, flag, cb)
     if not tab then return end
     pcall(function()
         tab:CreateDropdown({
-            Name=name,
-            Options=options,
-            CurrentOption={default},
-            Flag=flag,
+            Name=name, Options=opts,
+            CurrentOption={def}, Flag=flag,
             Callback=cb,
         })
     end)
@@ -185,15 +189,6 @@ local function div(tab)
     pcall(function() tab:CreateDivider() end)
 end
 
-local function makeTab(name, icon)
-    local ok, tab = pcall(function()
-        return Window:CreateTab(name, icon)
-    end)
-    if ok and tab then return tab end
-    warn("[UGC Menu] tab failed: " .. name)
-    return nil
-end
-
 -- ══════════════════════════════════════════════
 --  TAB: ECONOMY
 -- ══════════════════════════════════════════════
@@ -204,13 +199,13 @@ btn(TabEco, "Claim Daily Reward", function()
     notify("ClaimDaily", "fired")
 end)
 
-btn(TabEco, "Claim All Indexes (1–20)", function()
+btn(TabEco, "Claim All Indexes (1-20)", function()
     task.spawn(function()
         for i = 1, 20 do
             task.wait(0.12)
             fire("ClaimIndex", i)
         end
-        notify("ClaimIndex", "swept 1–20")
+        notify("ClaimIndex", "swept 1-20")
     end)
 end)
 
@@ -229,7 +224,7 @@ btn(TabEco, "Spin Wheel x10", function()
     end)
 end)
 
-btn(TabEco, "Bank Withdraw (max attempt)", function()
+btn(TabEco, "Bank Withdraw (max)", function()
     local res = invoke("BankWithdraw", math.huge)
     if not res then res = invoke("BankWithdraw", 999999999) end
     notify("BankWithdraw", "result: " .. tostring(res))
@@ -255,7 +250,7 @@ btn(TabEco, "Buy Upgrade", function()
     notify("BuyUpgrade", "index " .. upgradeIndex)
 end)
 
-btn(TabEco, "Buy Unlock (index 1)", function()
+btn(TabEco, "Buy Unlock", function()
     fire("BuyUnlock", 1)
     notify("BuyUnlock", "fired")
 end)
@@ -286,14 +281,14 @@ btn(TabCards, "Open Pack", function()
     notify("OpenPack", "result: " .. tostring(res))
 end)
 
-btn(TabCards, "Open Pack Sweep (1–10)", function()
+btn(TabCards, "Open Pack Sweep (1-10)", function()
     task.spawn(function()
         for i = 1, 10 do
             task.wait(0.2)
             invoke("OpenPack", "pack_" .. i)
             invoke("OpenPack", i)
         end
-        notify("OpenPack", "swept pack_1–10")
+        notify("OpenPack", "swept 1-10")
     end)
 end)
 
@@ -324,9 +319,9 @@ btn(TabCards, "Grade Held Card", function()
     notify("GradeHeld", tostring(res))
 end)
 
-btn(TabCards, "Swap Card (slot 1→2)", function()
+btn(TabCards, "Swap Card (1 to 2)", function()
     fire("SwapCard", 1, 2)
-    notify("SwapCard", "fired 1→2")
+    notify("SwapCard", "fired")
 end)
 
 local selectedSort = "value"
@@ -351,7 +346,8 @@ end)
 local TabPets = makeTab("Pets", "star")
 
 local petId = ""
-inp(TabPets, "Pet / Egg ID", "id or leave blank", function(v) petId = v end)
+inp(TabPets, "Pet / Egg ID", "id or leave blank",
+    function(v) petId = v end)
 
 local selectedPetAction = "equip"
 drop(TabPets, "Pet Action",
@@ -360,12 +356,14 @@ drop(TabPets, "Pet Action",
     function(v) selectedPetAction = v[1] or "equip" end
 )
 btn(TabPets, "Execute Pet Action", function()
-    fire("PetAction", selectedPetAction, petId ~= "" and petId or 1)
+    fire("PetAction", selectedPetAction,
+        petId ~= "" and petId or 1)
     notify("PetAction", selectedPetAction)
 end)
 
 local eggId = ""
-inp(TabPets, "Egg ID", "egg_1 or index", function(v) eggId = v end)
+inp(TabPets, "Egg ID", "egg_1 or index",
+    function(v) eggId = v end)
 
 btn(TabPets, "Buy Egg", function()
     local res = invoke("BuyEgg", eggId ~= "" and eggId or 1)
@@ -388,7 +386,8 @@ btn(TabWorld, "Go Hub", function()
 end)
 
 local plotId = ""
-inp(TabWorld, "Plot ID", "plot id or index", function(v) plotId = v end)
+inp(TabWorld, "Plot ID", "plot id or index",
+    function(v) plotId = v end)
 btn(TabWorld, "Go To Plot", function()
     fire("GoPlot", plotId ~= "" and plotId or 1)
     notify("GoPlot", "fired")
@@ -425,7 +424,8 @@ btn(TabWorld, "Spoof Merchant Arrived", function()
 end)
 
 local nullityId = ""
-inp(TabWorld, "Nullity Item ID", "item id", function(v) nullityId = v end)
+inp(TabWorld, "Nullity Item ID", "item id",
+    function(v) nullityId = v end)
 btn(TabWorld, "Nullity Buy", function()
     fire("NullityBuy", nullityId ~= "" and nullityId or 1)
     notify("NullityBuy", "fired")
@@ -439,10 +439,10 @@ local TabSocial = makeTab("Social", "users")
 btn(TabSocial, "Dump Server State", function()
     local res = invoke("GetState")
     if res then
-        local ok, encoded = pcall(function()
-            return HttpService:JSONEncode(res)
+        local ok, enc = pcall(function()
+            return HS:JSONEncode(res)
         end)
-        print("[GetState]", ok and encoded or tostring(res))
+        print("[GetState]", ok and enc or tostring(res))
         notify("GetState", "dumped to console")
     else
         notify("GetState", "returned nil")
@@ -451,11 +451,11 @@ end)
 
 btn(TabSocial, "Check Group Membership", function()
     fire("CheckGroup", lp.UserId)
-    notify("CheckGroup", "fired with own UserId")
+    notify("CheckGroup", "fired")
 end)
 
-local giftTarget  = ""
-local giftItemId  = ""
+local giftTarget = ""
+local giftItemId = ""
 inp(TabSocial, "Gift Target (name)", "player name",
     function(v) giftTarget = v end)
 inp(TabSocial, "Gift Item ID", "item id or card id",
@@ -468,10 +468,11 @@ btn(TabSocial, "Send Gift Offer", function()
     end
     local tp = Players:FindFirstChild(giftTarget)
     if not tp then
-        notify("GiftOffer", "player not found in server")
+        notify("GiftOffer", "player not found")
         return
     end
-    fire("GiftOffer", tp.UserId, giftItemId ~= "" and giftItemId or 1)
+    fire("GiftOffer", tp.UserId,
+        giftItemId ~= "" and giftItemId or 1)
     notify("GiftOffer", "sent to " .. giftTarget)
 end)
 
@@ -518,13 +519,13 @@ btn(TabSettings, "Set Setting", function()
     notify("SetSetting", settingKey .. " = " .. tostring(val))
 end)
 
-btn(TabSettings, "Skip Tutorial (steps 1–10)", function()
+btn(TabSettings, "Skip Tutorial (1-10)", function()
     task.spawn(function()
         for i = 1, 10 do
             task.wait(0.1)
             fire("TutorialStep", i)
         end
-        notify("TutorialStep", "steps 1–10 fired")
+        notify("TutorialStep", "steps 1-10 fired")
     end)
 end)
 
@@ -562,7 +563,7 @@ end)
 -- ══════════════════════════════════════════════
 local TabAdmin = makeTab("Admin", "shield")
 
-sec(TabAdmin, "AdminAction — RemoteFunction (confirmed surface)")
+sec(TabAdmin, "AdminAction — RemoteFunction (confirmed)")
 
 btn(TabAdmin, "Check Admin Flag in State", function()
     local res = invoke("GetState")
@@ -589,19 +590,18 @@ drop(TabAdmin, "Admin Action Type",
 
 local adminTarget = ""
 local adminArg    = ""
-inp(TabAdmin, "Target (player name or id)",
-    "player / all / server",
+inp(TabAdmin, "Target", "player / all / server",
     function(v) adminTarget = v end)
-inp(TabAdmin, "Extra Arg",
-    "value / message / rank",
+inp(TabAdmin, "Extra Arg", "value / message / rank",
     function(v) adminArg = v end)
 
 btn(TabAdmin, "Invoke AdminAction (no-auth probe)", function()
     local target = adminTarget ~= "" and adminTarget or lp.Name
     local arg    = adminArg    ~= "" and adminArg    or nil
-    local res    = invoke("AdminAction", selectedAdminAction, target, arg)
+    local res    = invoke("AdminAction",
+        selectedAdminAction, target, arg)
     notify("AdminAction", "result: " .. tostring(res))
-    print("[AdminAction]", selectedAdminAction, target, arg, "→", res)
+    print("[AdminAction]", selectedAdminAction, target, arg, "->", res)
 end)
 
 btn(TabAdmin, "Invoke AdminAction (userId variant)", function()
@@ -619,7 +619,7 @@ btn(TabAdmin, "Sweep All AdminAction Types", function()
         for _, action in ipairs(adminActions) do
             task.wait(0.2)
             local res = invoke("AdminAction", action, lp.Name)
-            print(("[AdminAction sweep] %s → %s"):format(
+            print(("[AdminAction sweep] %s -> %s"):format(
                 action, tostring(res)
             ))
         end
