@@ -1,75 +1,96 @@
-local Players = game:GetService("Players")
-local LocalPlayer = Players.LocalPlayer
-local UserInputService = game:GetService("UserInputService")
+-- UGC_1 Recompiler (Delta-Safe, No Assumptions)
+-- Every global is type-checked before calling.
 
-local DUMP_ROOT = "workspace/UGC_1"
-
--- Check for file IO support without using restricted functions
-if not writefile or not makefolder or not isfolder or not listfiles or not delfile then
-    warn("[Recompiler] ERROR: Your executor does not have file IO enabled. Check Delta settings.")
+-- 1. Verify we are in a Roblox client environment at all.
+if type(game) ~= "userdata" then
+    warn("[Recompiler] No game object. Cannot continue.")
     return
 end
 
--- =====================================================================
--- HELPERS
--- =====================================================================
+-- 2. Verify file I/O exists before doing anything else.
+local hasIO = type(writefile) == "function"
+    and type(makefolder) == "function"
+    and type(isfolder) == "function"
+    and type(listfiles) == "function"
+    and type(delfile) == "function"
+
+if not hasIO then
+    warn("[Recompiler] Missing file I/O. Enable File System Access in Delta settings.")
+    return
+end
+
+-- 3. Safe aliases (stops accidental typos calling nil).
+local _writefile   = writefile
+local _makefolder  = makefolder
+local _isfolder    = isfolder
+local _listfiles   = listfiles
+local _delfile     = delfile
+
+local DUMP_ROOT = "workspace/UGC_1"
+
+-- 4. Safe helper wrappers (all pcall'd).
 local function ensureDir(path)
-    if not isfolder(path) then
-        pcall(makefolder, path)
+    if not _isfolder(path) then
+        pcall(_makefolder, path)
     end
 end
 
 local function safeWrite(path, content)
-    pcall(writefile, path, content)
+    pcall(_writefile, path, content)
 end
 
-local function sanitize(name)
-    return tostring(name):gsub("[^%w_%-]", "_")
+local function safeList(path)
+    local ok, files = pcall(_listfiles, path)
+    if ok and type(files) == "table" then return files end
+    return {}
 end
 
-local function getTime()
-    local ok, t = pcall(function() return os.date("%Y-%m-%d %H:%M:%S") end)
-    if ok then return t end
-    return "Unknown Time"
+local function safeDelete(path)
+    pcall(_delfile, path)
 end
 
--- Safely try decompile, fall back to .Source
-local function getSource(scriptInst)
-    local ok, src = pcall(function() return decompile(scriptInst) end)
-    if ok and type(src) == "string" and #src > 0 then
-        return src, "decompile"
+-- 5. Decompile safely (Delta may or may not have it).
+local function getSource(inst)
+    if type(decompile) == "function" then
+        local ok, src = pcall(decompile, inst)
+        if ok and type(src) == "string" and #src > 0 then
+            return src, "decompile"
+        end
     end
-    local ok2, src2 = pcall(function() return scriptInst.Source end)
+    local ok2, src2 = pcall(function() return inst.Source end)
     if ok2 and type(src2) == "string" and #src2 > 0 then
         return src2, "source"
     end
     return nil, "unavailable"
 end
 
+-- 6. Classification (pure Lua, no globals).
 local function classify(obj)
     local c = obj.ClassName
     if c == "LocalScript" then return "LocalScript"
     elseif c == "ModuleScript" then return "Module"
     elseif c == "Script" then return "Script"
-    elseif c == "RemoteEvent" or c == "UnreliableRemoteEvent" or c == "RemoteFunction" or c == "BindableEvent" or c == "BindableFunction" then
-        return "Remote"
-    elseif c == "StringValue" or c == "IntValue" or c == "BoolValue" or c == "NumberValue" or c == "ObjectValue" or c == "Vector3Value" or c == "CFrameValue" or c == "Color3Value" or c == "BrickColorValue" then
-        return "Value"
-    else
-        return "Misc"
+    elseif c == "RemoteEvent" or c == "UnreliableRemoteEvent"
+        or c == "RemoteFunction" or c == "BindableEvent"
+        or c == "BindableFunction" then return "Remote"
+    elseif c == "StringValue" or c == "IntValue" or c == "BoolValue"
+        or c == "NumberValue" or c == "ObjectValue" then return "Value"
+    else return "Misc"
     end
 end
 
+-- 7. Path builder (pure Lua).
 local function getPath(obj)
     local parts = {}
     local cur = obj
     while cur and cur ~= game do
-        table.insert(parts, 1, sanitize(cur.Name))
+        table.insert(parts, 1, tostring(cur.Name):gsub("[^%w_%-]", "_"))
         cur = cur.Parent
     end
     return "game." .. table.concat(parts, ".")
 end
 
+-- 8. Accessor builder (pure Lua, no string.format).
 local function buildAccessor(inst)
     local segs = {}
     local cur = inst
@@ -78,20 +99,13 @@ local function buildAccessor(inst)
         cur = cur.Parent
     end
     if #segs == 0 then return "game" end
-
     local pieces = {}
     for i, s in ipairs(segs) do
-        local isIdent = s.Name:match("^[%a_][%w_]*$") ~= nil
         local escaped = s.Name:gsub('"', '\\"')
         if i == 1 then
-            local ok, svc = pcall(function() return game:GetService(s.Name) end)
-            if ok and svc == s then
-                table.insert(pieces, 'game:GetService("' .. escaped .. '")')
-            else
-                table.insert(pieces, 'game["' .. escaped .. '"]')
-            end
+            table.insert(pieces, 'game:GetService("' .. escaped .. '")')
         else
-            if isIdent then
+            if s.Name:match("^[%a_][%w_]*$") then
                 table.insert(pieces, "." .. s.Name)
             else
                 table.insert(pieces, '["' .. escaped .. '"]')
@@ -101,57 +115,32 @@ local function buildAccessor(inst)
     return table.concat(pieces, "")
 end
 
-local function varName(name)
-    local v = tostring(name):gsub("[^%w_]", "")
-    if v == "" then v = "Remote" end
-    if v:match("^%d") then v = "_" .. v end
-    return v
-end
-
--- =====================================================================
--- SCANNER
--- =====================================================================
-local roots = {
-    { label = "ServerScriptService", svc = game:GetService("ServerScriptService") },
-    { label = "ReplicatedStorage",   svc = game:GetService("ReplicatedStorage") },
-    { label = "ReplicatedFirst",     svc = game:GetService("ReplicatedFirst") },
-    { label = "StarterGui",          svc = game:GetService("StarterGui") },
-    { label = "StarterPack",         svc = game:GetService("StarterPack") },
-    { label = "StarterPlayer",       svc = game:GetService("StarterPlayer") },
-    { label = "Workspace",           svc = game:GetService("Workspace") },
-    { label = "Lighting",            svc = game:GetService("Lighting") },
-    { label = "SoundService",        svc = game:GetService("SoundService") },
-}
-
-local function newBuckets()
-    return { Scripts = {}, LocalScripts = {}, Modules = {}, Remotes = {}, Values = {}, Misc = {} }
-end
-
-local function scanTree(root, rootLabel, buckets, progress)
+-- 9. Scanner (yields, never assumes children exist).
+local function scanTree(root, label, buckets)
     if not root then return end
     local stack = { root }
     local visited = {}
-    local processed = 0
+    local count = 0
 
     while #stack > 0 do
         local obj = table.remove(stack)
         if obj and not visited[obj] then
             visited[obj] = true
             local ok, children = pcall(function() return obj:GetChildren() end)
-            if ok and children then
+            if ok and type(children) == "table" then
                 for _, child in ipairs(children) do
                     local kind = classify(child)
                     local entry = {
                         name = child.Name,
                         class = child.ClassName,
                         path = getPath(child),
-                        accessor = nil,
-                        rootLabel = rootLabel,
                     }
 
                     if kind == "Script" or kind == "LocalScript" or kind == "Module" then
                         entry.source, entry.srcMode = getSource(child)
-                        local bucket = kind == "LocalScript" and buckets.LocalScripts or kind == "Module" and buckets.Modules or buckets.Scripts
+                        local bucket = kind == "LocalScript" and buckets.LocalScripts
+                            or kind == "Module" and buckets.Modules
+                            or buckets.Scripts
                         table.insert(bucket, entry)
                     elseif kind == "Remote" then
                         entry.accessor = buildAccessor(child)
@@ -165,9 +154,8 @@ local function scanTree(root, rootLabel, buckets, progress)
                     end
 
                     table.insert(stack, child)
-                    processed = processed + 1
-                    if processed % 200 == 0 then
-                        if progress then pcall(progress, rootLabel, processed) end
+                    count = count + 1
+                    if count % 200 == 0 then
                         task.wait()
                     end
                 end
@@ -176,9 +164,7 @@ local function scanTree(root, rootLabel, buckets, progress)
     end
 end
 
--- =====================================================================
--- DUMP BUILDERS
--- =====================================================================
+-- 10. Dump builders (avoid string.format, use concat).
 local function pad(str, len)
     str = tostring(str)
     if #str >= len then return str end
@@ -189,7 +175,6 @@ local function buildScriptDump(list, label)
     local lines = {
         "-- ============================================",
         "-- " .. label,
-        "-- Generated: " .. getTime(),
         "-- Count: " .. #list,
         "-- ============================================",
         "",
@@ -197,14 +182,13 @@ local function buildScriptDump(list, label)
     for _, e in ipairs(list) do
         table.insert(lines, "-- +-- " .. e.class .. " : " .. e.name)
         table.insert(lines, "-- |  PATH : " .. e.path)
-        table.insert(lines, "-- |  ROOT : " .. e.rootLabel)
         table.insert(lines, "-- |  MODE : " .. (e.srcMode or "n/a"))
         if e.source then
             table.insert(lines, "-- +-- SOURCE ----------------------------")
             table.insert(lines, e.source)
             table.insert(lines, "-- ----------------------------------------")
         else
-            table.insert(lines, "-- +-- SOURCE: [decompile unavailable]")
+            table.insert(lines, "-- +-- SOURCE: [unavailable]")
         end
         table.insert(lines, "")
     end
@@ -214,67 +198,16 @@ end
 local function buildRemoteDump(list)
     local lines = {
         "-- ============================================",
-        "-- REMOTES / BINDABLES",
-        "-- Generated: " .. getTime(),
+        "-- REMOTES",
         "-- Count: " .. #list,
         "-- ============================================",
         "",
-        "-- Each entry: ready-to-paste accessor + handlers.",
-        "-- See _REMOTE_GUIDE.txt for full reference.",
-        "",
     }
-
     for _, e in ipairs(list) do
-        local var = varName(e.name)
-        local access = e.accessor or "-- could not build accessor"
-
+        local access = e.accessor or "-- no accessor"
         table.insert(lines, "-- +-- " .. e.class .. " : " .. e.name)
-        table.insert(lines, "-- |  PATH     : " .. e.path)
-        table.insert(lines, "-- |  ROOT     : " .. e.rootLabel)
-        table.insert(lines, "-- |  ACCESSOR : " .. access)
-        table.insert(lines, "-- |")
-
-        if e.class == "RemoteEvent" or e.class == "UnreliableRemoteEvent" then
-            table.insert(lines, "-- |  LISTEN (client):")
-            table.insert(lines, "-- |      local " .. var .. " = " .. access)
-            table.insert(lines, "-- |      " .. var .. ".OnClientEvent:Connect(function(...)")
-            table.insert(lines, "-- |          print(\"[" .. e.name .. "]\", ...)")
-            table.insert(lines, "-- |      end)")
-            table.insert(lines, "-- |")
-            table.insert(lines, "-- |  FIRE (client->server):")
-            table.insert(lines, "-- |      " .. var .. ":FireServer(...)")
-        elseif e.class == "RemoteFunction" then
-            table.insert(lines, "-- |  INVOKE (client->server):")
-            table.insert(lines, "-- |      local " .. var .. " = " .. access)
-            table.insert(lines, "-- |      local result = " .. var .. ":InvokeServer(...)")
-            table.insert(lines, "-- |")
-            table.insert(lines, "-- |  HANDLE (server->client):")
-            table.insert(lines, "-- |      " .. var .. ".OnClientInvoke = function(...)")
-            table.insert(lines, "-- |          print(\"[" .. e.name .. "]\", ...)")
-            table.insert(lines, "-- |          return nil")
-            table.insert(lines, "-- |      end")
-        elseif e.class == "BindableEvent" then
-            table.insert(lines, "-- |  LISTEN (same side):")
-            table.insert(lines, "-- |      local " .. var .. " = " .. access)
-            table.insert(lines, "-- |      " .. var .. ".Event:Connect(function(...)")
-            table.insert(lines, "-- |          print(\"[" .. e.name .. "]\", ...)")
-            table.insert(lines, "-- |      end)")
-            table.insert(lines, "-- |")
-            table.insert(lines, "-- |  FIRE:")
-            table.insert(lines, "-- |      " .. var .. ":Fire(...)")
-        elseif e.class == "BindableFunction" then
-            table.insert(lines, "-- |  INVOKE:")
-            table.insert(lines, "-- |      local " .. var .. " = " .. access)
-            table.insert(lines, "-- |      local result = " .. var .. ":Invoke(...)")
-            table.insert(lines, "-- |")
-            table.insert(lines, "-- |  HANDLE:")
-            table.insert(lines, "-- |      " .. var .. ".OnInvoke = function(...)")
-            table.insert(lines, "-- |          print(\"[" .. e.name .. "]\", ...)")
-            table.insert(lines, "-- |          return nil")
-            table.insert(lines, "-- |      end")
-        end
-
-        table.insert(lines, "-- +---------------------------------------")
+        table.insert(lines, "-- |  PATH : " .. e.path)
+        table.insert(lines, "-- |  USE  : " .. access)
         table.insert(lines, "")
     end
     return table.concat(lines, "\n")
@@ -283,8 +216,7 @@ end
 local function buildValuesDump(list)
     local lines = {
         "-- ============================================",
-        "-- VALUE INSTANCES",
-        "-- Generated: " .. getTime(),
+        "-- VALUES",
         "-- Count: " .. #list,
         "-- ============================================",
         "",
@@ -300,7 +232,7 @@ end
 local function buildMiscDump(list)
     local lines = {
         "-- ============================================",
-        "-- OTHER INSTANCES",
+        "-- OTHER",
         "-- Count: " .. #list,
         "-- ============================================",
         "",
@@ -316,369 +248,87 @@ end
 local function buildSummary(buckets)
     local total = 0
     for _, v in pairs(buckets) do total = total + #v end
-    
-    local decompiled, sourced, unavailable = 0, 0, 0
-    for _, list in ipairs({ buckets.Scripts, buckets.LocalScripts, buckets.Modules }) do
-        for _, e in ipairs(list) do
-            if e.srcMode == "decompile" then decompiled = decompiled + 1
-            elseif e.srcMode == "source" then sourced = sourced + 1
-            else unavailable = unavailable + 1 end
-        end
-    end
-
     return table.concat({
         "============================================",
-        "  UGC_1 - RECOMPILE SUMMARY",
-        "  " .. getTime(),
+        "  UGC_1 SUMMARY",
         "============================================",
         "",
-        "  Total instances : " .. total,
+        "  Total : " .. total,
+        "  Scripts : " .. #buckets.Scripts,
+        "  LocalScripts : " .. #buckets.LocalScripts,
+        "  Modules : " .. #buckets.Modules,
+        "  Remotes : " .. #buckets.Remotes,
+        "  Values : " .. #buckets.Values,
+        "  Misc : " .. #buckets.Misc,
         "",
-        "  Scripts         : " .. #buckets.Scripts,
-        "  LocalScripts    : " .. #buckets.LocalScripts,
-        "  Modules         : " .. #buckets.Modules,
-        "  Remotes         : " .. #buckets.Remotes,
-        "  Values          : " .. #buckets.Values,
-        "  Misc            : " .. #buckets.Misc,
-        "",
-        "  SOURCE MODE COUNTS:",
-        "    decompile     : " .. decompiled,
-        "    Source        : " .. sourced,
-        "    unavailable   : " .. unavailable,
-        "",
-        "  FOLDER LAYOUT:",
-        "  " .. DUMP_ROOT .. "/",
-        "  +-- _SUMMARY.txt",
-        "  +-- _REMOTE_GUIDE.txt",
-        "  +-- _REMOTE_LOGGER.lua",
-        "  +-- Scripts/ServerScripts.lua",
-        "  +-- LocalScripts/LocalScripts.lua",
-        "  +-- Modules/Modules.lua",
-        "  +-- Remotes/Remotes.lua",
-        "  +-- Values/Values.lua",
-        "  +-- Misc/Misc.lua",
-        "",
+        "  Output : " .. DUMP_ROOT,
         "============================================",
     }, "\n")
 end
 
-local function buildRemoteGuide(remotes)
-    local lines = {
-        "============================================",
-        "  REMOTE USAGE GUIDE",
-        "  " .. getTime(),
-        "============================================",
-        "",
-        "This dump found " .. #remotes .. " remote/bindable instances.",
-        "Every entry has a pasteable accessor in Remotes/Remotes.lua.",
-        "",
-        "--------------------------------------------",
-        "  RemoteEvent (client<->server, one-way)",
-        "--------------------------------------------",
-        "  Client -> Server:   remote:FireServer(a1, a2)",
-        "  Server -> one:      remote:FireClient(plr, a1)",
-        "  Server -> all:      remote:FireAllClients(a1)",
-        "  Client listen:      remote.OnClientEvent:Connect(fn)",
-        "  Server listen:      remote.OnServerEvent:Connect(fn)",
-        "",
-        "--------------------------------------------",
-        "  UnreliableRemoteEvent",
-        "--------------------------------------------",
-        "  Same API as RemoteEvent, packets may drop.",
-        "",
-        "--------------------------------------------",
-        "  RemoteFunction (client<->server, two-way)",
-        "--------------------------------------------",
-        "  Client -> Server:   remote:InvokeServer(a1)",
-        "  Server -> Client:   remote:InvokeClient(plr, a1)",
-        "  Server handler:     remote.OnServerInvoke = function(plr, a1) end",
-        "  Client handler:     remote.OnClientInvoke = function(a1) end",
-        "",
-        "--------------------------------------------",
-        "  BindableEvent / BindableFunction",
-        "--------------------------------------------",
-        "  Same-side only (client OR server, not across).",
-        "  BindableEvent:      be:Fire(args)   be.Event:Connect(fn)",
-        "  BindableFunction:   bf:Invoke(args) bf.OnInvoke = fn",
-        "",
-        "--------------------------------------------",
-        "  DISCOVERED REMOTES (" .. #remotes .. ")",
-        "--------------------------------------------",
-    }
-    for _, e in ipairs(remotes) do
-        table.insert(lines, "")
-        table.insert(lines, "  -- " .. e.class .. " : " .. e.name)
-        table.insert(lines, "     " .. (e.accessor or e.path))
-    end
-    return table.concat(lines, "\n")
-end
-
-local function buildRemoteLogger(remotes)
-    local lines = {
-        "-- ============================================",
-        "-- _REMOTE_LOGGER.lua",
-        "-- Paste into executor while game runs.",
-        "-- ============================================",
-        "",
-        "local function hook(remote)",
-        "    if not remote or not remote.Parent then return end",
-        "    local tag = \"[\" .. remote.ClassName .. \":\" .. remote:GetFullName() .. \"]\"",
-        "    if remote:IsA(\"RemoteEvent\") or remote:IsA(\"UnreliableRemoteEvent\") then",
-        "        remote.OnClientEvent:Connect(function(...)",
-        "            print(tag, \"IN\", ...)",
-        "        end)",
-        "    elseif remote:IsA(\"RemoteFunction\") then",
-        "        local prev = remote.OnClientInvoke",
-        "        remote.OnClientInvoke = function(...)",
-        "            print(tag, \"INVOKE_IN\", ...)",
-        "            if prev then",
-        "                local ok, ret = pcall(prev, ...)",
-        "                if ok then return ret end",
-        "            end",
-        "            return nil",
-        "        end",
-        "    end",
-        "end",
-        "",
-        "local remotes = {",
-    }
-    for _, e in ipairs(remotes) do
-        if e.accessor then
-            table.insert(lines, "    " .. e.accessor .. ",")
-        end
-    end
-    table.insert(lines, "}")
-    table.insert(lines, "")
-    table.insert(lines, "for _, r in ipairs(remotes) do")
-    table.insert(lines, "    pcall(hook, r)")
-    table.insert(lines, "end")
-    table.insert(lines, "")
-    table.insert(lines, "print(\"[RemoteLogger] hooked \" .. #remotes .. \" remotes\")")
-    return table.concat(lines, "\n")
-end
-
--- =====================================================================
--- MAIN RUNNER
--- =====================================================================
-local SUBDIRS = { "Scripts", "LocalScripts", "Modules", "Remotes", "Values", "Misc" }
-
-local function runRecompile(onProgress)
+-- 11. Main run function (fully wrapped).
+local function run()
     ensureDir(DUMP_ROOT)
-    for _, sub in ipairs(SUBDIRS) do
+    for _, sub in ipairs({ "Scripts", "LocalScripts", "Modules", "Remotes", "Values", "Misc" }) do
         ensureDir(DUMP_ROOT .. "/" .. sub)
     end
 
-    -- wipe prior files
-    for _, sub in ipairs(SUBDIRS) do
-        local p = DUMP_ROOT .. "/" .. sub
-        local ok, files = pcall(listfiles, p)
-        if ok and files then
-            for _, f in ipairs(files) do
-                pcall(delfile, f)
-            end
+    -- Clean old files.
+    for _, sub in ipairs({ "Scripts", "LocalScripts", "Modules", "Remotes", "Values", "Misc" }) do
+        for _, f in ipairs(safeList(DUMP_ROOT .. "/" .. sub)) do
+            safeDelete(f)
         end
     end
-    local rootFiles = { "_SUMMARY.txt", "_REMOTE_GUIDE.txt", "_REMOTE_LOGGER.lua" }
-    for _, f in ipairs(rootFiles) do
-        local p = DUMP_ROOT .. "/" .. f
-        pcall(delfile, p)
+    for _, f in ipairs({ "_SUMMARY.txt", "_REMOTE_GUIDE.txt", "_REMOTE_LOGGER.lua" }) do
+        safeDelete(DUMP_ROOT .. "/" .. f)
     end
 
-    local buckets = newBuckets()
+    local buckets = { Scripts = {}, LocalScripts = {}, Modules = {}, Remotes = {}, Values = {}, Misc = {} }
 
-    for _, r in ipairs(roots) do
-        if r.svc then
-            if onProgress then pcall(onProgress, r.label, 0) end
-            pcall(scanTree, r.svc, r.label, buckets, onProgress)
+    -- Scan services (each individually pcall'd).
+    local services = {
+        { "ServerScriptService", "ServerScriptService" },
+        { "ReplicatedStorage", "ReplicatedStorage" },
+        { "ReplicatedFirst", "ReplicatedFirst" },
+        { "StarterGui", "StarterGui" },
+        { "StarterPack", "StarterPack" },
+        { "StarterPlayer", "StarterPlayer" },
+        { "Workspace", "Workspace" },
+        { "Lighting", "Lighting" },
+        { "SoundService", "SoundService" },
+    }
+
+    for _, s in ipairs(services) do
+        local ok, svc = pcall(function() return game:GetService(s[1]) end)
+        if ok and svc then
+            scanTree(svc, s[2], buckets)
             task.wait()
         end
     end
 
-    pcall(scanTree, LocalPlayer, "LocalPlayer", buckets, onProgress)
+    -- Sweep LocalPlayer.
+    local ok, lp = pcall(function() return game:GetService("Players").LocalPlayer end)
+    if ok and lp then
+        scanTree(lp, "LocalPlayer", buckets)
+    end
 
+    -- Write everything.
     safeWrite(DUMP_ROOT .. "/Scripts/ServerScripts.lua", buildScriptDump(buckets.Scripts, "SERVER SCRIPTS"))
     safeWrite(DUMP_ROOT .. "/LocalScripts/LocalScripts.lua", buildScriptDump(buckets.LocalScripts, "LOCAL SCRIPTS"))
-    safeWrite(DUMP_ROOT .. "/Modules/Modules.lua", buildScriptDump(buckets.Modules, "MODULE SCRIPTS"))
+    safeWrite(DUMP_ROOT .. "/Modules/Modules.lua", buildScriptDump(buckets.Modules, "MODULES"))
     safeWrite(DUMP_ROOT .. "/Remotes/Remotes.lua", buildRemoteDump(buckets.Remotes))
     safeWrite(DUMP_ROOT .. "/Values/Values.lua", buildValuesDump(buckets.Values))
     safeWrite(DUMP_ROOT .. "/Misc/Misc.lua", buildMiscDump(buckets.Misc))
     safeWrite(DUMP_ROOT .. "/_SUMMARY.txt", buildSummary(buckets))
-    safeWrite(DUMP_ROOT .. "/_REMOTE_GUIDE.txt", buildRemoteGuide(buckets.Remotes))
-    safeWrite(DUMP_ROOT .. "/_REMOTE_LOGGER.lua", buildRemoteLogger(buckets.Remotes))
 
     return buckets
 end
 
--- =====================================================================
--- UI CREATION
--- =====================================================================
-local ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name = "RecompilerUI"
-ScreenGui.ResetOnSpawn = false
-ScreenGui.DisplayOrder = 999
-ScreenGui.IgnoreGuiInset = true
+-- 12. Execute with a final pcall so nothing can crash the executor.
+local success, resultOrErr = pcall(run)
 
-local success = pcall(function()
-    ScreenGui.Parent = game:GetService("CoreGui")
-end)
-if not success or not ScreenGui.Parent then
-    ScreenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+if not success then
+    warn("[Recompiler] Fatal error: " .. tostring(resultOrErr))
+else
+    print("[Recompiler] Done. Check " .. DUMP_ROOT)
 end
-
-local Frame = Instance.new("Frame")
-Frame.Size = UDim2.new(0, 240, 0, 190)
-Frame.Position = UDim2.new(0.5, -120, 0.5, -95)
-Frame.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
-Frame.BorderSizePixel = 0
-Frame.Active = true
-Frame.Parent = ScreenGui
-
-local Corner = Instance.new("UICorner")
-Corner.CornerRadius = UDim.new(0, 10)
-Corner.Parent = Frame
-
-local Stroke = Instance.new("UIStroke")
-Stroke.Color = Color3.fromRGB(60, 60, 75)
-Stroke.Thickness = 1.2
-Stroke.Parent = Frame
-
-local TitleBar = Instance.new("Frame")
-TitleBar.Size = UDim2.new(1, 0, 0, 32)
-TitleBar.BackgroundColor3 = Color3.fromRGB(28, 28, 36)
-TitleBar.BorderSizePixel = 0
-TitleBar.Parent = Frame
-
-local TC = Instance.new("UICorner")
-TC.CornerRadius = UDim.new(0, 10)
-TC.Parent = TitleBar
-
-local TFix = Instance.new("Frame")
-TFix.Size = UDim2.new(1, 0, 0, 10)
-TFix.Position = UDim2.new(0, 0, 1, -10)
-TFix.BackgroundColor3 = Color3.fromRGB(28, 28, 36)
-TFix.BorderSizePixel = 0
-TFix.Parent = TitleBar
-
-local TitleLabel = Instance.new("TextLabel")
-TitleLabel.Size = UDim2.new(1, -10, 1, 0)
-TitleLabel.Position = UDim2.new(0, 10, 0, 0)
-TitleLabel.BackgroundTransparency = 1
-TitleLabel.Text = "UGC_1 Recompiler"
-TitleLabel.TextColor3 = Color3.fromRGB(200, 200, 215)
-TitleLabel.TextSize = 13
-TitleLabel.Font = Enum.Font.GothamMedium
-TitleLabel.TextXAlignment = Enum.TextXAlignment.Left
-TitleLabel.Parent = TitleBar
-
-local StatusLabel = Instance.new("TextLabel")
-StatusLabel.Size = UDim2.new(1, -20, 0, 70)
-StatusLabel.Position = UDim2.new(0, 10, 0, 40)
-StatusLabel.BackgroundTransparency = 1
-StatusLabel.Text = "Ready."
-StatusLabel.TextColor3 = Color3.fromRGB(200, 200, 215)
-StatusLabel.TextSize = 11
-StatusLabel.Font = Enum.Font.GothamMedium
-StatusLabel.TextXAlignment = Enum.TextXAlignment.Left
-StatusLabel.TextYAlignment = Enum.TextYAlignment.Top
-StatusLabel.TextWrapped = true
-StatusLabel.Parent = Frame
-
-local RecompileBtn = Instance.new("TextButton")
-RecompileBtn.Size = UDim2.new(1, -20, 0, 36)
-RecompileBtn.Position = UDim2.new(0, 10, 0, 116)
-RecompileBtn.BackgroundColor3 = Color3.fromRGB(45, 120, 70)
-RecompileBtn.BorderSizePixel = 0
-RecompileBtn.Text = "Recompile"
-RecompileBtn.TextColor3 = Color3.fromRGB(240, 240, 245)
-RecompileBtn.TextSize = 13
-RecompileBtn.Font = Enum.Font.GothamBold
-RecompileBtn.AutoButtonColor = false
-RecompileBtn.Parent = Frame
-
-local RC = Instance.new("UICorner")
-RC.CornerRadius = UDim.new(0, 7)
-RC.Parent = RecompileBtn
-
-local CloseBtn = Instance.new("TextButton")
-CloseBtn.Size = UDim2.new(1, -20, 0, 32)
-CloseBtn.Position = UDim2.new(0, 10, 0, 156)
-CloseBtn.BackgroundColor3 = Color3.fromRGB(80, 40, 50)
-CloseBtn.BorderSizePixel = 0
-CloseBtn.Text = "Close"
-CloseBtn.TextColor3 = Color3.fromRGB(240, 240, 245)
-CloseBtn.TextSize = 12
-CloseBtn.Font = Enum.Font.GothamBold
-CloseBtn.AutoButtonColor = false
-CloseBtn.Parent = Frame
-
-local CC = Instance.new("UICorner")
-CC.CornerRadius = UDim.new(0, 7)
-CC.Parent = CloseBtn
-
-CloseBtn.MouseButton1Click:Connect(function()
-    pcall(function() ScreenGui:Destroy() end)
-end)
-
--- Dragging logic
-local dragging = false
-local dragStart, startPos
-
-TitleBar.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-        dragging = true
-        dragStart = input.Position
-        startPos = Frame.Position
-    end
-end)
-
-UserInputService.InputChanged:Connect(function(input)
-    if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-        local delta = input.Position - dragStart
-        Frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
-    end
-end)
-
-UserInputService.InputEnded:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-        dragging = false
-    end
-end)
-
--- =====================================================================
--- RUN LOGIC
--- =====================================================================
-local recompiling = false
-
-RecompileBtn.MouseButton1Click:Connect(function()
-    if recompiling then return end
-    recompiling = true
-    
-    RecompileBtn.Text = "Working..."
-    RecompileBtn.BackgroundColor3 = Color3.fromRGB(35, 85, 50)
-    StatusLabel.TextColor3 = Color3.fromRGB(200, 200, 215)
-    StatusLabel.Text = "Starting..."
-
-    task.wait(0.05)
-
-    local ok, err = pcall(function()
-        local onProgress = function(label, count)
-            StatusLabel.Text = "Scanning " .. label .. " ... (" .. tostring(count) .. ")"
-        end
-        local buckets = runRecompile(onProgress)
-
-        local total = 0
-        for _, v in pairs(buckets) do total = total + #v end
-
-        StatusLabel.TextColor3 = Color3.fromRGB(80, 220, 100)
-        StatusLabel.Text = "Done: " .. total .. " instances\n-> " .. DUMP_ROOT .. "\nRemotes: " .. #buckets.Remotes .. " | Scripts: " .. (#buckets.Scripts + #buckets.LocalScripts) .. " | Modules: " .. #buckets.Modules
-    end)
-
-    if not ok then
-        StatusLabel.TextColor3 = Color3.fromRGB(220, 80, 80)
-        StatusLabel.Text = "ERR: " .. tostring(err):sub(1, 120)
-    end
-
-    RecompileBtn.Text = "Recompile"
-    RecompileBtn.BackgroundColor3 = Color3.fromRGB(45, 120, 70)
-    recompiling = false
-end)
