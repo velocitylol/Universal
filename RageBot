@@ -1,21 +1,43 @@
-local Players     = game:GetService("Players")
+-- wait for full game load before anything touches services
+if not game:IsLoaded() then
+    game.Loaded:Wait()
+end
+
+-- wait for LocalPlayer to exist
+local Players = game:GetService("Players")
+local lp = Players.LocalPlayer
+    or Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+    and Players.LocalPlayer
+
+if not lp then
+    warn("[UGC Menu] LocalPlayer is nil — aborting")
+    return
+end
+
 local RS          = game:GetService("ReplicatedStorage")
 local HttpService = game:GetService("HttpService")
 
-local lp = Players.LocalPlayer
-
 -- ══════════════════════════════════════════════
---  RAYFIELD LOAD — guarded
+--  RAYFIELD LOAD — fully guarded
 -- ══════════════════════════════════════════════
-local RayfieldOk, Rayfield = pcall(function()
-    return loadstring(game:HttpGet(
-        "https://sirius.menu/rayfield"
-    ))()
-end)
+local Rayfield
+do
+    local src, fetchErr = nil, nil
+    local fetchOk = pcall(function()
+        src = game:HttpGet("https://sirius.menu/rayfield")
+    end)
+    if not fetchOk or not src then
+        warn("[UGC Menu] HttpGet failed — enable HTTP in executor settings")
+        return
+    end
 
-if not RayfieldOk or not Rayfield then
-    warn("[UGC Menu] Rayfield failed to load: " .. tostring(Rayfield))
-    return
+    local loadOk, loadErr = pcall(function()
+        Rayfield = loadstring(src)()
+    end)
+    if not loadOk or not Rayfield then
+        warn("[UGC Menu] Rayfield loadstring failed: " .. tostring(loadErr))
+        return
+    end
 end
 
 -- ══════════════════════════════════════════════
@@ -29,7 +51,7 @@ do
     if ok and res then
         Remotes = res
     else
-        warn("[UGC Menu] Remotes folder not found")
+        warn("[UGC Menu] Remotes folder not found — aborting")
         return
     end
 end
@@ -109,7 +131,7 @@ do
 end
 
 -- ══════════════════════════════════════════════
---  NOTIFY HELPER
+--  HELPERS
 -- ══════════════════════════════════════════════
 local function notify(title, text)
     pcall(function()
@@ -119,18 +141,6 @@ local function notify(title, text)
             Duration = 4,
         })
     end)
-end
-
--- ══════════════════════════════════════════════
---  TAB HELPER — guarded tab creation
--- ══════════════════════════════════════════════
-local function makeTab(name, icon)
-    local ok, tab = pcall(function()
-        return Window:CreateTab(name, icon)
-    end)
-    if ok and tab then return tab end
-    warn("[UGC Menu] tab creation failed: " .. name)
-    return nil
 end
 
 local function btn(tab, name, cb)
@@ -173,6 +183,15 @@ end
 local function div(tab)
     if not tab then return end
     pcall(function() tab:CreateDivider() end)
+end
+
+local function makeTab(name, icon)
+    local ok, tab = pcall(function()
+        return Window:CreateTab(name, icon)
+    end)
+    if ok and tab then return tab end
+    warn("[UGC Menu] tab failed: " .. name)
+    return nil
 end
 
 -- ══════════════════════════════════════════════
@@ -274,7 +293,7 @@ btn(TabCards, "Open Pack Sweep (1–10)", function()
             invoke("OpenPack", "pack_" .. i)
             invoke("OpenPack", i)
         end
-        notify("OpenPack", "swept pack_1–10 and 1–10")
+        notify("OpenPack", "swept pack_1–10")
     end)
 end)
 
@@ -376,7 +395,8 @@ btn(TabWorld, "Go To Plot", function()
 end)
 
 local gotoTarget = ""
-inp(TabWorld, "GoTo Target", "location name or id", function(v) gotoTarget = v end)
+inp(TabWorld, "GoTo Target", "location name or id",
+    function(v) gotoTarget = v end)
 btn(TabWorld, "Go To Location", function()
     fire("GoTo", gotoTarget ~= "" and gotoTarget or "hub")
     notify("GoTo", gotoTarget)
@@ -434,10 +454,12 @@ btn(TabSocial, "Check Group Membership", function()
     notify("CheckGroup", "fired with own UserId")
 end)
 
-local giftTarget = ""
-local giftItemId = ""
-inp(TabSocial, "Gift Target (name)", "player name", function(v) giftTarget = v end)
-inp(TabSocial, "Gift Item ID", "item id or card id", function(v) giftItemId = v end)
+local giftTarget  = ""
+local giftItemId  = ""
+inp(TabSocial, "Gift Target (name)", "player name",
+    function(v) giftTarget = v end)
+inp(TabSocial, "Gift Item ID", "item id or card id",
+    function(v) giftItemId = v end)
 
 btn(TabSocial, "Send Gift Offer", function()
     if giftTarget == "" then
@@ -460,12 +482,14 @@ drop(TabSocial, "Gift Reply",
     function(v) selectedReply = v[1] or "accept" end
 )
 btn(TabSocial, "Fire Gift Reply", function()
-    fire("GiftReply", selectedReply, giftItemId ~= "" and giftItemId or 1)
+    fire("GiftReply", selectedReply,
+        giftItemId ~= "" and giftItemId or 1)
     notify("GiftReply", selectedReply)
 end)
 
 btn(TabSocial, "Broadcast Best Pull", function()
-    fire("BestPull", giftItemId ~= "" and giftItemId or "rare_card_1")
+    fire("BestPull",
+        giftItemId ~= "" and giftItemId or "rare_card_1")
     notify("BestPull", "fired")
 end)
 
@@ -476,8 +500,10 @@ local TabSettings = makeTab("Settings", "settings")
 
 local settingKey = ""
 local settingVal = ""
-inp(TabSettings, "Setting Key", "e.g. music, sfx, quality", function(v) settingKey = v end)
-inp(TabSettings, "Setting Value", "true / false / number",  function(v) settingVal = v end)
+inp(TabSettings, "Setting Key", "e.g. music, sfx, quality",
+    function(v) settingKey = v end)
+inp(TabSettings, "Setting Value", "true / false / number",
+    function(v) settingVal = v end)
 btn(TabSettings, "Set Setting", function()
     if settingKey == "" then
         notify("SetSetting", "enter a key first")
@@ -508,7 +534,8 @@ btn(TabSettings, "Spoof VIP Unlocked", function()
 end)
 
 local collectId = ""
-inp(TabSettings, "Collect Item ID", "item / coin / gem id", function(v) collectId = v end)
+inp(TabSettings, "Collect Item ID", "item / coin / gem id",
+    function(v) collectId = v end)
 btn(TabSettings, "Fire Collected", function()
     fire("Collected", collectId ~= "" and collectId or 1)
     notify("Collected", "fired")
@@ -516,8 +543,10 @@ end)
 
 local stateKey = ""
 local stateVal = ""
-inp(TabSettings, "State Key", "e.g. coins, gems, level", function(v) stateKey = v end)
-inp(TabSettings, "State Value", "value", function(v) stateVal = v end)
+inp(TabSettings, "State Key", "e.g. coins, gems, level",
+    function(v) stateKey = v end)
+inp(TabSettings, "State Value", "value",
+    function(v) stateVal = v end)
 btn(TabSettings, "Fire StateChanged", function()
     if stateKey == "" then
         notify("StateChanged", "enter a key first")
@@ -531,7 +560,7 @@ end)
 -- ══════════════════════════════════════════════
 --  TAB: ADMIN
 -- ══════════════════════════════════════════════
-local TabAdmin = makeTab("Admin ⚠", "shield")
+local TabAdmin = makeTab("Admin", "shield")
 
 sec(TabAdmin, "AdminAction — RemoteFunction (confirmed surface)")
 
@@ -560,9 +589,11 @@ drop(TabAdmin, "Admin Action Type",
 
 local adminTarget = ""
 local adminArg    = ""
-inp(TabAdmin, "Target (player name or id)", "player / all / server",
+inp(TabAdmin, "Target (player name or id)",
+    "player / all / server",
     function(v) adminTarget = v end)
-inp(TabAdmin, "Extra Arg", "value / message / rank",
+inp(TabAdmin, "Extra Arg",
+    "value / message / rank",
     function(v) adminArg = v end)
 
 btn(TabAdmin, "Invoke AdminAction (no-auth probe)", function()
@@ -604,7 +635,8 @@ inp(TabAdmin, "Announce Message", "message text",
     function(v) announceMsg = v end)
 
 btn(TabAdmin, "Fire AdminAnnounce", function()
-    fire("AdminAnnounce", announceMsg ~= "" and announceMsg or "test")
+    fire("AdminAnnounce",
+        announceMsg ~= "" and announceMsg or "test")
     notify("AdminAnnounce", "fired")
 end)
 
